@@ -27,6 +27,14 @@
 			"path": "adblock/overview"
 		}
 	},
+	"admin/services/adblock/feeds": {
+		"title": "Custom Feed Editor",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "adblock/feeds"
+		}
+	},
 	"admin/services/adblock/allowlist": {
 		"title": "Edit Allowlist",
 		"order": 20,
@@ -49,14 +57,6 @@
 		"action": {
 			"type": "view",
 			"path": "adblock/iplist"
-		}
-	},
-	"admin/services/adblock/feeds": {
-		"title": "Custom Feed Editor",
-		"order": 40,
-		"action": {
-			"type": "view",
-			"path": "adblock/feeds"
 		}
 	},
 	"admin/services/adblock/dnsreport": {

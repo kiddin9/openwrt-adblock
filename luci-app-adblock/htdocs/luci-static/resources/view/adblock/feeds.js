@@ -1,4 +1,5 @@
 'use strict';
+'require dom';
 'require view';
 'require form';
 'require fs';
@@ -6,9 +7,7 @@
 'require uci';
 'require view.adblock.common as Common';
 
-const feedFile = '/etc/adblock/adblock.custom.feeds';
 const uploadFile = '/tmp/adblock.custom.feeds.upload';
-const feedKeys = ['url', 'rule', 'size', 'descr'];
 
 function toSections(feeds) {
 	const sections = [];
@@ -16,22 +15,40 @@ function toSections(feeds) {
 
 	for (const name of Object.keys(feeds ?? {})) {
 		const feed = feeds[name];
-		if (!L.isObject(feed)) continue;
-		const section = { '.name': 'feed%d'.format(index++), 'name': name };
-		for (const key of feedKeys) {
-			if (feed[key] != null) section[key] = String(feed[key]);
-		}
-		sections.push(section);
+		if (!L.isObject(feed) || !feed.url) continue;
+		sections.push({
+			'.name': 'feed%d'.format(index++),
+			'name': name,
+			'url': String(feed.url).trim()
+		});
 	}
 	return sections;
 }
 
+function urlValid(val) {
+	return Boolean(val && val.match(/^https?:\/\/[A-Za-z0-9[\]/.?&+_@%=:~#-]+$/));
+}
+
 function checkFeed(name, feed) {
-	if (!name || !name.match(/^[a-z0-9_]{3,20}$/)) return _('Invalid feed name: %s').format(name || '?');
-	if (!L.isObject(feed)) return _('Invalid feed entry: %s').format(name);
-	if (!feed.descr) return _('Missing description: %s').format(name);
-	if (!feed.url) return _('Missing URL: %s').format(name);
+	if (!name || !name.match(/^[A-Za-z0-9_]{2,32}$/)) return _('Invalid feed name: %s').format(name || '?');
+	if (!L.isObject(feed) || !urlValid(String(feed.url ?? '').trim())) return _('Protocol/URL format not supported');
 	return null;
+}
+
+function normalizeUpload(data) {
+	if (!L.isObject(data) || Object.keys(data).length === 0) {
+		return { error: _('The uploaded file is no valid custom feed file.') };
+	}
+	const cleaned = {};
+	for (const rawName of Object.keys(data)) {
+		const name = rawName.trim();
+		const item = data[rawName];
+		const url = L.isObject(item) ? String(item.url ?? '').trim() : '';
+		const err = checkFeed(name, { url: url });
+		if (err) return { error: err };
+		cleaned[name] = { url: url };
+	}
+	return { feeds: cleaned };
 }
 
 function fromSections(map) {
@@ -39,41 +56,20 @@ function fromSections(map) {
 	const names = [];
 
 	for (const section of map.data.sections('json', 'feed')) {
-		const name = (section.name ?? '').trim();
-		const feed = {};
-		for (const key of feedKeys) {
-			const value = (section[key] ?? '').trim?.() ?? section[key];
-			if (value) feed[key] = value;
-		}
-		const error = checkFeed(name, feed);
-		if (error) return { error: error };
+		const name = String(section.name ?? '').trim();
+		const url = String(section.url ?? '').trim();
+		if (!name && !url) continue;
+		const err = checkFeed(name, { url: url });
+		if (err) return { error: err };
 		if (names.includes(name)) return { error: _('Duplicate feed name: %s').format(name) };
 		names.push(name);
-		feeds[name] = feed;
+		feeds[name] = { url: url };
 	}
 	return { feeds: feeds };
 }
 
-function checkUpload(data) {
-	if (!L.isObject(data) || Object.keys(data).length === 0) {
-		return _('The uploaded file is no valid custom feed file.');
-	}
-	for (const name of Object.keys(data)) {
-		const error = checkFeed(name, data[name]);
-		if (error) return error;
-	}
-	return null;
-}
-
-function urlValidator(section_id, value) {
-	if (!value) return true;
-	if (!value.match(/^https?:\/\/[A-Za-z0-9[\]/.?&+_@%=:~#-]+$/)) {
-		return _('Protocol/URL format not supported');
-	}
-	return true;
-}
-
-function plainInput(option) {
+function plainInput(option, placeholder) {
+	if (placeholder) option.placeholder = placeholder;
 	const renderWidget = option.renderWidget;
 	option.renderWidget = function (...args) {
 		const node = renderWidget.apply(this, args);
@@ -89,25 +85,39 @@ function plainInput(option) {
 	return option;
 }
 
+function pruneDeletedFeeds(validFeeds) {
+	const current = L.toArray(uci.get('adblock', 'global', 'adb_feed'));
+	const filtered = current.filter(name => Object.prototype.hasOwnProperty.call(validFeeds, name));
+	if (filtered.length !== current.length) {
+		if (filtered.length > 0) {
+			uci.set('adblock', 'global', 'adb_feed', filtered);
+		} else {
+			uci.unset('adblock', 'global', 'adb_feed');
+		}
+		return uci.save().then(() => Common.commitAdblockUci());
+	}
+	return Promise.resolve();
+}
+
 return view.extend({
 	load: function () {
 		return Promise.all([
-			L.resolveDefault(fs.read_direct(feedFile, 'json'), null),
+			Common.loadCustomFeeds(),
 			uci.load('adblock').catch(() => 0)
 		]);
 	},
 
-	handleEdit: function (map, ev) {
+	handleEdit: function (map, mapNode, ev) {
 		if (ev === 'upload') {
 			return ui.uploadFile(uploadFile).then(function () {
 				return L.resolveDefault(fs.read_direct(uploadFile, 'json'), null).then(function (data) {
-					const error = checkUpload(data);
-					if (error) {
+					const res = normalizeUpload(data);
+					if (res.error) {
 						return fs.remove(uploadFile).finally(function () {
-							Common.notify(_('Upload of the custom feed file failed: %s').format(error), 'error');
+							Common.notify(_('Upload of the custom feed file failed: %s').format(res.error), 'error');
 						});
 					}
-					return fs.write(feedFile, JSON.stringify(data, null, 4)).then(function () {
+					return fs.write(Common.feedFile, JSON.stringify(res.feeds, null, '	') + '\n').then(function () {
 						return fs.remove(uploadFile).finally(function () {
 							location.reload();
 						});
@@ -117,7 +127,7 @@ return view.extend({
 		}
 
 		if (ev === 'download') {
-			return fs.read_direct(feedFile, 'blob').then(function (blob) {
+			return fs.read_direct(Common.feedFile, 'blob').then(function (blob) {
 				const url = window.URL.createObjectURL(blob);
 				const date = new Date();
 				const name = 'adblock.custom.feeds_%04d-%02d-%02d.json'.format(date.getFullYear(), date.getMonth() + 1, date.getDate());
@@ -129,134 +139,142 @@ return view.extend({
 			}).catch(function () { });
 		}
 
-		if (ev === 'fill') {
-			return fs.read_direct('/etc/adblock/adblock.feeds', 'json').then(function (content) {
-				return fs.write(feedFile, JSON.stringify(content, null, 4)).then(function () {
-					location.reload();
-				});
-			}).catch(function () {
-				Common.notify(_('Unable to read the maintainers feed file.'), 'error');
-			});
-		}
-
-		if (ev === 'clear') {
-			return fs.write(feedFile, '').then(function () {
+		if (ev === 'restore') {
+			return fs.write(Common.feedFile, JSON.stringify(Common.DEFAULT_FEEDS, null, '	') + '\n').then(function () {
+				const cur = L.toArray(uci.get('adblock', 'global', 'adb_feed'));
+				if (cur.length === 0) {
+					uci.set('adblock', 'global', 'adb_feed', Object.keys(Common.DEFAULT_FEEDS));
+					return uci.save().then(() => Common.commitAdblockUci());
+				}
+			}).then(function () {
 				location.reload();
 			});
 		}
 
-		const result = fromSections(map);
-		if (result.error) {
-			Common.notify(_('Unable to save modifications: %s').format(result.error), 'error');
-			return Promise.resolve();
+		if (ev === 'clear') {
+			return fs.write(Common.feedFile, '{}\n').then(function () {
+				return pruneDeletedFeeds({});
+			}).then(function () {
+				location.reload();
+			});
 		}
-		return fs.write(feedFile, JSON.stringify(result.feeds, null, 4)).then(function () {
-			Common.notify(_('Custom feed file saved.'), 'info');
-		});
+
+		return dom.callClassMethod(mapNode, 'save').then(function () {
+			const result = fromSections(map);
+			if (result.error) {
+				Common.notify(_('Unable to save modifications: %s').format(result.error), 'error');
+				return;
+			}
+			return fs.write(Common.feedFile, JSON.stringify(result.feeds, null, '	') + '\n')
+				.then(() => pruneDeletedFeeds(result.feeds))
+				.then(function () {
+					if (ev === 'apply' && uci.get('adblock', 'global', 'adb_enabled') === '1') {
+						return L.resolveDefault(fs.exec_direct('/etc/init.d/adblock', ['reload']), '').then(function () {
+							Common.notify(_('Custom feed file saved and rules reload started.'), 'info');
+						});
+					}
+					Common.notify(_('Custom feed file saved.'), 'info');
+				});
+		}).catch(function () { });
 	},
 
 	render: function (res) {
-		const data = Array.isArray(res) ? res[0] : res;
-		const feeds = L.isObject(data) ? data : {};
+		const feeds = L.isObject(res?.[0]) ? res[0] : {};
 		const empty = Object.keys(feeds).length === 0;
-		let m, s, o;
+		let m, s, o, mapNode;
 
-		m = new form.JSONMap({ 'feed': toSections(feeds) }, null, _('With this editor you can upload your local custom feed file or fill up an initial one (a 1:1 copy of the version shipped with the package). The file is located at \'/etc/adblock/adblock.custom.feeds\'. Then you can edit this file, delete entries, add new ones or make a local backup. To go back to the maintainers version just clear the custom feed file.'));
+		m = new form.JSONMap(
+			{ 'feed': toSections(feeds) },
+			_('Custom Feed Editor'),
+			_('Manage blocklist rule sources in one place. Only a name and subscription URL are required — Domain, Hosts, AdGuard (||domain^), DNSMasq, SmartDNS and Clash rule formats are recognized and deduplicated automatically.')
+		);
 
-		s = m.section(form.GridSection, 'feed');
+		s = m.section(form.TableSection, 'feed');
 		s.addremove = true;
 		s.anonymous = true;
 		s.sortable = false;
 		s.nodescriptions = true;
-		s.addbtntitle = _('Add feed');
-		s.modaltitle = function (section_id) {
-			return _('Custom Feed') + ' » ' + (this.map.data.get('json', section_id, 'name') || _('new'));
-		};
+		s.addbtntitle = _('Add Rule Source');
 
-		o = plainInput(s.option(form.Value, 'name', _('Feed Name')));
-		o.datatype = 'and(minlength(3),maxlength(20))';
+		o = plainInput(s.option(form.Value, 'name', _('Feed Name')), 'adguard_dns');
+		o.width = '26%';
+		o.rmempty = false;
 		o.validate = function (section_id, value) {
-			if (!value) return _('Empty field not allowed');
-			if (!value.match(/^[a-z0-9_]+$/)) return _('Invalid characters');
+			const v = String(value ?? '').trim();
+			if (!v) return _('Empty field not allowed');
+			if (!v.match(/^[A-Za-z0-9_]{2,32}$/)) return _('Use 2-32 letters, numbers or underscores');
 			for (const section of this.map.data.sections('json', 'feed')) {
-				if (section['.name'] !== section_id && section.name === value) {
+				if (section['.name'] !== section_id && String(section.name ?? '').trim() === v) {
 					return _('Feed name already used');
 				}
 			}
 			return true;
 		};
 
-		o = plainInput(s.option(form.Value, 'descr', _('Description')));
-		o.datatype = 'and(minlength(3),maxlength(30))';
+		o = plainInput(s.option(form.Value, 'url', _('Subscription URL')), 'https://example.com/rules.txt');
+		o.rmempty = false;
 		o.validate = function (section_id, value) {
-			return value ? true : _('Empty field not allowed');
+			const v = String(value ?? '').trim();
+			if (!v) return _('Empty field not allowed');
+			return urlValid(v) ? true : _('Protocol/URL format not supported');
 		};
-
-		o = s.option(form.ListValue, 'size', _('Size'));
-		o.value('S', _('Small'));
-		o.value('M', _('Medium'));
-		o.value('L', _('Large'));
-		o.value('XL', _('Extra Large'));
-		o.value('XXL', _('Extra Extra Large'));
-		o.value('VAR', _('Varying'));
-		o.default = 'M';
-
-		o = plainInput(s.option(form.Value, 'url', _('URL')));
-		o.modalonly = true;
-		o.validate = function (section_id, value) {
-			return value ? urlValidator(section_id, value) : _('Empty field not allowed');
-		};
-
-		o = plainInput(s.option(form.Value, 'rule', _('Rule')));
-		o.modalonly = true;
-		o.value('feed 1', _('<Domain>'));
-		o.value('feed 127.0.0.1 2', _('127.0.0.1 <Domain>'));
-		o.value('feed 0.0.0.0 2', _('0.0.0.0 <Domain>'));
-		o.value('feed || 3 [|^]', _('<Adblock Plus Syntax>'));
-		o.default = 'feed 1';
-		o.optional = true;
-		o.rmempty = true;
 
 		s = m.section(form.NamedSection, 'global');
 		s.render = L.bind(function () {
 			return E('div', { 'class': 'cbi-page-actions' }, [
 				E('button', {
-					'class': 'btn cbi-button cbi-button-action important',
+					'class': 'btn cbi-button cbi-button-action',
+					'style': 'float:none;margin-right:.4em;',
 					'disabled': empty ? 'disabled' : null,
 					'click': ui.createHandlerFn(this, function () {
-						return this.handleEdit(m, 'download');
+						return this.handleEdit(m, mapNode, 'download');
 					})
 				}, [_('Download')]),
 				E('button', {
-					'class': 'btn cbi-button cbi-button-action important',
+					'class': 'btn cbi-button cbi-button-action',
+					'style': 'float:none;margin-right:.4em;',
 					'click': ui.createHandlerFn(this, function () {
-						return this.handleEdit(m, 'upload');
+						return this.handleEdit(m, mapNode, 'upload');
 					})
 				}, [_('Upload')]),
 				E('button', {
-					'class': 'btn cbi-button cbi-button-action important',
-					'disabled': empty ? null : 'disabled',
+					'class': 'btn cbi-button cbi-button-action',
+					'style': 'float:none;margin-right:.4em;',
 					'click': ui.createHandlerFn(this, function () {
-						return this.handleEdit(m, 'fill');
+						return this.handleEdit(m, mapNode, 'restore');
 					})
-				}, [_('Fill')]),
+				}, [_('Restore Defaults')]),
 				E('button', {
-					'class': 'btn cbi-button cbi-button-negative important',
+					'class': 'btn cbi-button cbi-button-negative',
+					'style': 'float:none;margin-right:.4em;',
 					'disabled': empty ? 'disabled' : null,
 					'click': ui.createHandlerFn(this, function () {
-						return this.handleEdit(m, 'clear');
+						return this.handleEdit(m, mapNode, 'clear');
 					})
 				}, [_('Clear')]),
 				E('button', {
-					'class': 'btn cbi-button cbi-button-positive important',
+					'class': 'btn cbi-button cbi-button-action important',
+					'style': 'float:none;margin-right:.4em;',
 					'click': ui.createHandlerFn(this, function () {
-						return this.handleEdit(m, 'save');
+						return this.handleEdit(m, mapNode, 'save');
 					})
-				}, [_('Save')])
+				}, [_('Save')]),
+				E('button', {
+					'class': 'btn cbi-button cbi-button-positive important',
+					'style': 'float:none;',
+					'click': ui.createHandlerFn(this, function () {
+						return this.handleEdit(m, mapNode, 'apply');
+					})
+				}, [_('Save & Apply')])
 			]);
 		}, this);
 
 		return m.render().then(function (el) {
+			mapNode = el;
+			const style = E('style', { 'type': 'text/css' }, [
+				'.cbi-section-table input[type="text"]{width:100%!important;min-width:12em}'
+			]);
+			el.insertBefore(style, el.firstChild);
 			Common.syncNav();
 			return el;
 		});

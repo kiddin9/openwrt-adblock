@@ -7,7 +7,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=adblock
 PKG_VERSION:=4.5.10
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=Dirk Brenken <dev@brenken.org>
 
@@ -23,7 +23,7 @@ endef
 
 define Package/adblock/description
 adblock blocks ad/abuse domains via dnsmasq, unbound, named, smartdns or kresd.
-adblock consumes a minimum of memory, is very fast and supports many domain blocklist sites plus local block- and allowlist overrides.
+adblock consumes a minimum of memory, is very fast and supports custom domain blocklist feeds plus local block-, allow- and IP-list overrides.
 Please see https://github.com/openwrt/packages/blob/master/net/adblock/README.md for further information.
 
 endef
@@ -60,8 +60,6 @@ define Package/adblock/install
 	$(INSTALL_CONF) ./files/adblock.allowlist $(1)/etc/adblock
 	$(INSTALL_CONF) ./files/adblock.blocklist $(1)/etc/adblock
 	$(INSTALL_CONF) ./files/adblock.iplist $(1)/etc/adblock
-	$(INSTALL_CONF) ./files/adblock.categories $(1)/etc/adblock
-	$(INSTALL_CONF) ./files/adblock.feeds $(1)/etc/adblock
 	$(INSTALL_CONF) ./files/adblock.custom.feeds $(1)/etc/adblock
 
 	$(INSTALL_DIR) $(1)/www/cgi-bin

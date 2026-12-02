@@ -5,6 +5,16 @@
 'require uci';
 
 const maxListSize = 100000;
+const feedFile = '/etc/adblock/adblock.custom.feeds';
+
+const DEFAULT_FEEDS = {
+	adblockfilters: {
+		url: 'https://cdn.jsdelivr.net/gh/217heidai/adblockfilters@main/rules/adblockdomainlite.txt'
+	},
+	anti_ad: {
+		url: 'https://cdn.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt'
+	}
+};
 
 function resetScroll() {
 	document.body.scrollTop = document.documentElement.scrollTop = 0;
@@ -22,7 +32,7 @@ function syncNav(show) {
 		? Boolean(show)
 		: (uci.get('adblock', 'global', 'adb_advanced') === '1');
 	const apply = function () {
-		['feeds', 'dnsreport'].forEach(function (slug) {
+		['dnsreport'].forEach(function (slug) {
 			if (!enabled && window.location.pathname.endsWith('/' + slug)) {
 				return;
 			}
@@ -37,6 +47,36 @@ function syncNav(show) {
 	apply();
 	requestAnimationFrame(apply);
 	setTimeout(apply, 60);
+}
+
+function loadCustomFeeds() {
+	return L.resolveDefault(fs.stat(feedFile), null).then(function (stat) {
+		if (!stat || stat.size === 0) {
+			const raw = JSON.stringify(DEFAULT_FEEDS, null, '\t') + '\n';
+			return L.resolveDefault(fs.write(feedFile, raw), null).then(function () {
+				return Object.assign({}, DEFAULT_FEEDS);
+			});
+		}
+		return L.resolveDefault(fs.read_direct(feedFile), '').then(function (txt) {
+			if (!txt || !txt.trim()) return {};
+			try {
+				const parsed = JSON.parse(txt);
+				return L.isObject(parsed) ? parsed : {};
+			} catch (e) {
+				return {};
+			}
+		});
+	});
+}
+
+function commitAdblockUci() {
+	return L.resolveDefault(fs.exec_direct('/sbin/uci', ['commit', 'adblock']), '').then(function () {
+		if (ui.changes && typeof ui.changes.init === 'function') {
+			L.resolveDefault(ui.changes.init(), null);
+		}
+		uci.unload('adblock');
+		return uci.load('adblock').catch(() => 0);
+	});
 }
 
 function createListView(opts) {
@@ -129,9 +169,11 @@ function createListView(opts) {
 }
 
 return baseclass.extend({
-	URL_HEIDAI: 'https://cdn.jsdelivr.net/gh/217heidai/adblockfilters@main/rules/adblockdomainlite.txt',
-	URL_ANTIAD: 'https://cdn.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt',
+	feedFile: feedFile,
+	DEFAULT_FEEDS: DEFAULT_FEEDS,
 	notify: notify,
 	syncNav: syncNav,
+	loadCustomFeeds: loadCustomFeeds,
+	commitAdblockUci: commitAdblockUci,
 	createListView: createListView
 });

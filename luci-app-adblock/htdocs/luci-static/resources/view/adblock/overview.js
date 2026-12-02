@@ -10,13 +10,16 @@
 'require tools.widgets as widgets';
 'require view.adblock.common as Common';
 
+function activateGeneralTab(wrap) {
+	if (!wrap) return;
+	const genLink = wrap.querySelector('.cbi-tabmenu li[data-tab="general"] a, .cbi-tabmenu li[data-tab="general"]');
+	if (genLink) genLink.click();
+}
+
 function syncAdvancedMode(show) {
 	const wrap = document.getElementById('adb-map-wrap');
 	if (wrap) {
-		if (!show) {
-			const genTab = wrap.querySelector('.cbi-tabmenu li[data-tab="general"] a, .cbi-tabmenu li[data-tab="general"]');
-			if (genTab) genTab.click();
-		}
+		if (!show) activateGeneralTab(wrap);
 		wrap.classList.toggle('adb-basic-mode', !show);
 	}
 	Common.syncNav(show);
@@ -34,6 +37,12 @@ function formatStateLabel(state) {
 	return labels[state] || state || '-';
 }
 
+function saveConfig(map) {
+	return dom.callClassMethod(map, 'save').then(function () {
+		return Common.commitAdblockUci();
+	});
+}
+
 function handleQuickRefresh() {
 	const btn = document.getElementById('btn_quick_refresh');
 	const msgEl = document.getElementById('refresh_msg');
@@ -48,12 +57,7 @@ function handleQuickRefresh() {
 	}
 	if (msgEl) msgEl.textContent = '';
 
-	return dom.callClassMethod(map, 'save')
-		.then(L.bind(ui.changes.apply, ui.changes))
-		.then(function () {
-			uci.unload('adblock');
-			return uci.load('adblock').catch(() => 0);
-		})
+	return saveConfig(map)
 		.then(function () {
 			if (uci.get('adblock', 'global', 'adb_enabled') !== '1') {
 				if (btn) {
@@ -131,7 +135,6 @@ function handleAction(ev) {
 	if (ev === 'restart' || ev === 'reload') {
 		const prevEnabled = uci.get('adblock', 'global', 'adb_enabled');
 		const prevRuleKey = JSON.stringify([
-			L.toArray(uci.get('adblock', 'global', 'adb_urls')),
 			L.toArray(uci.get('adblock', 'global', 'adb_feed')),
 			uci.get('adblock', 'global', 'adb_block_cnshort')
 		]);
@@ -141,16 +144,10 @@ function handleAction(ev) {
 			btn.blur();
 		});
 
-		return dom.callClassMethod(map, 'save')
-			.then(L.bind(ui.changes.apply, ui.changes))
-			.then(function () {
-				uci.unload('adblock');
-				return uci.load('adblock').catch(() => 0);
-			})
+		return saveConfig(map)
 			.then(function () {
 				const nowEnabled = uci.get('adblock', 'global', 'adb_enabled') === '1';
 				const nowRuleKey = JSON.stringify([
-					L.toArray(uci.get('adblock', 'global', 'adb_urls')),
 					L.toArray(uci.get('adblock', 'global', 'adb_feed')),
 					uci.get('adblock', 'global', 'adb_block_cnshort')
 				]);
@@ -185,7 +182,7 @@ function handleAction(ev) {
 					status.classList.add('spinning');
 				}
 				const stateEl = document.getElementById('state');
-				if (stateEl) stateEl.textContent = formatStateLabel('processing');
+			if (stateEl) stateEl.textContent = formatStateLabel('processing');
 
 				return fs.exec_direct('/etc/init.d/adblock', [action]).finally(function () {
 					document.querySelectorAll('.cbi-page-actions button').forEach(btn => btn.disabled = false);
@@ -269,22 +266,44 @@ function stackNodes(pairs, mono) {
 	return nodes.length ? nodes : ['-'];
 }
 
+function shortenUrl(u) {
+	const s = String(u || '').trim();
+	return s.length > 68 ? (s.slice(0, 38) + '...' + s.slice(-26)) : s;
+}
+
 return view.extend({
 	load: function () {
 		return Promise.all([
-			L.resolveDefault(fs.read_direct('/etc/adblock/adblock.custom.feeds'), ''),
-			L.resolveDefault(fs.read_direct('/etc/adblock/adblock.feeds'), ''),
-			L.resolveDefault(fs.read_direct('/etc/adblock/adblock.categories'), ''),
+			Common.loadCustomFeeds(),
 			uci.load('adblock').catch(() => 0)
-		]);
+		]).then(function (res) {
+			const feeds = res[0] || {};
+			if (uci.sections('adblock').length) {
+				const legacyUrls = L.toArray(uci.get('adblock', 'global', 'adb_urls'));
+				const curFeed = L.toArray(uci.get('adblock', 'global', 'adb_feed'));
+				if (legacyUrls.length > 0) {
+					const nextFeed = curFeed.slice();
+					for (const name of Object.keys(feeds)) {
+						if (legacyUrls.includes(feeds[name]?.url) && !nextFeed.includes(name)) {
+							nextFeed.push(name);
+						}
+					}
+					if (nextFeed.length > 0) uci.set('adblock', 'global', 'adb_feed', nextFeed);
+					uci.unset('adblock', 'global', 'adb_urls');
+					return uci.save().then(() => Common.commitAdblockUci()).then(() => [feeds, 1]);
+				}
+			}
+			return res;
+		});
 	},
 
 	render: function (result) {
-		if (!result[3] || !uci.sections('adblock').length) {
+		if (!result[1] || !uci.sections('adblock').length) {
 			Common.notify(_('No adblock config found!'), 'error');
 			return;
 		}
 
+		const feeds = L.isObject(result[0]) ? result[0] : {};
 		let m, s, o;
 		m = new form.Map('adblock', _('Adblock'), _('Configuration of the adblock package to block ad/abuse domains by using DNS. For further information please check the %s.').format(`<a style="color:#37c;font-weight:bold;" href="https://github.com/openwrt/packages/blob/master/net/adblock/README.md" target="_blank" rel="noreferrer noopener">${_('online documentation')}</a>`));
 
@@ -352,14 +371,14 @@ return view.extend({
 				}
 				if (info) {
 					const runPairs = parsePairs(info.last_run);
-					const feeds = (Array.isArray(info.active_feeds) ? info.active_feeds : []).filter(f => f && f !== '-');
+					const activeFeeds = (Array.isArray(info.active_feeds) ? info.active_feeds : []).filter(f => f && f !== '-');
 					let plain = 0;
 					const sys = parsePairs(info.system_info).filter(p => p[0] || ++plain === 1).map(p => p[0] ? p : ['system', p[1]]);
 					setText('domains', info.blocked_domains);
 					setText('backup', info.backup_cnt);
 					setText('last', pickValue(runPairs, 'date / time'));
 					setText('last_sub', [pickValue(runPairs, 'mode'), pickValue(runPairs, 'duration'), pickValue(runPairs, 'memory')].filter(v => v !== '-').join(', '));
-					setNodes('feeds', feeds.length ? feeds.map(f => E('span', { 'class': 'adb-chip adb-chip-feed' }, [f])) : ['-']);
+					setNodes('feeds', activeFeeds.length ? activeFeeds.map(f => E('span', { 'class': 'adb-chip adb-chip-feed' }, [f])) : ['-']);
 					setNodes('flags', flagChips(info.run_flags));
 					setNodes('backend', stackNodes(parsePairs(info.dns_backend), false));
 					setNodes('ifaces', stackNodes(parsePairs(info.run_ifaces), false));
@@ -376,6 +395,17 @@ return view.extend({
 		s = m.section(form.NamedSection, 'global');
 		s.render = function () {
 			const initEnabled = uci.get('adblock', 'global', 'adb_enabled') === '1';
+			const advHiddenFields = [
+				'#cbi-adblock-global-_gen_sub',
+				'#cbi-adblock-global-adb_safesearchlist',
+				'#cbi-adblock-global-adb_trigger',
+				'#cbi-adblock-global-adb_triggerdelay',
+				'#cbi-adblock-global-adb_tld',
+				'#cbi-adblock-global-adb_report',
+				'#cbi-adblock-global-adb_mail',
+				'#cbi-adblock-global-adb_mailreceiver'
+			].map(sel => `#adb-map-wrap.adb-basic-mode ${sel},#adb-map-wrap.adb-basic-mode [data-field="cbid.adblock.global.${sel.slice(20)}"]`).join(',');
+
 			const style = E('style', { 'type': 'text/css' }, [
 				'#adb-status{--adb-card-bg:rgba(128,128,128,.07);--adb-card-border:rgba(128,128,128,.28);--adb-muted:GrayText;--adb-ok:#1f8a5f;--adb-warn:#a8760a;--adb-err:#c0392b;--adb-info:#2f6fb0;--adb-ok-bg:rgba(31,138,95,.14);--adb-info-bg:rgba(47,111,176,.14)}' +
 				'@media (prefers-color-scheme:dark){#adb-status{--adb-ok:#63c79b;--adb-warn:#d9ab4e;--adb-err:#e8897e;--adb-info:#7fb3e8}}' +
@@ -406,8 +436,12 @@ return view.extend({
 				'#adb-status .adb-stack{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.25em .6em}' +
 				'#adb-status .adb-stack .adb-full{grid-column:1/-1}' +
 				'#adb-map-wrap.adb-basic-mode .adb-adv-only,#adb-map-wrap.adb-basic-mode .cbi-tabmenu,' +
-				['#cbi-adblock-global-_gen_sub', '#cbi-adblock-global-adb_feed', '#cbi-adblock-global-adb_safesearchlist', '#cbi-adblock-global-adb_trigger', '#cbi-adblock-global-adb_triggerdelay', '#cbi-adblock-global-adb_tld', '#cbi-adblock-global-adb_report', '#cbi-adblock-global-adb_mail', '#cbi-adblock-global-adb_mailreceiver'].map(sel => `#adb-map-wrap.adb-basic-mode ${sel},#adb-map-wrap.adb-basic-mode [data-field="cbid.adblock.global.${sel.slice(20)}"]`).join(',') +
-				'{display:none!important}'
+				'#adb-map-wrap.adb-basic-mode div[data-tab]:not([data-tab="general"]),' +
+				'#adb-map-wrap.adb-basic-mode .cbi-tabcontainer:not([data-tab="general"]),' +
+				advHiddenFields +
+				'{display:none!important}' +
+				'#adb-map-wrap.adb-basic-mode div[data-tab="general"],' +
+				'#adb-map-wrap.adb-basic-mode .cbi-tabcontainer[data-tab="general"]{display:block!important}'
 			]);
 
 			return E('div', { 'class': 'cbi-section', 'id': 'adb-status' }, [
@@ -482,19 +516,6 @@ return view.extend({
 			]);
 		};
 
-		/*
-			load feeds from custom.feeds or default adblock.feeds
-		*/
-		let feeds = null;
-		if (result[0]?.trim()) {
-			try { feeds = JSON.parse(result[0]); }
-			catch (e) { Common.notify(_('Unable to parse the custom feed file!'), 'error'); }
-		}
-		if (!feeds && result[1]?.trim()) {
-			try { feeds = JSON.parse(result[1]); }
-			catch (e) { Common.notify(_('Unable to parse the default feed file!'), 'error'); }
-		}
-
 		const restartNote = '<em style="color:#37c;font-weight:bold;">' + _('Changes on this tab needs an adblock service restart to take effect.') + '</em><hr style="width: 200px; height: 1px;" />';
 		const addSectionNote = (tab, name, extra) => {
 			const opt = s.taboption(tab, form.DummyValue, name);
@@ -508,7 +529,6 @@ return view.extend({
 		s = m.section(form.NamedSection, 'global', 'adblock', _('Settings'));
 		s.addremove = false;
 		s.tab('general', _('General Settings'));
-		s.tab('feeds', _('Feed Selection'));
 		s.tab('adv_dns', _('Advanced DNS Settings'));
 		s.tab('additional', _('Additional Settings'));
 		s.tab('firewall', _('Firewall Settings'));
@@ -545,21 +565,24 @@ return view.extend({
 		o.depends('adb_cron_mode', '1');
 		o.rmempty = true;
 
-		o = s.taboption('general', form.DynamicList, 'adb_urls', _('Anti-AD Rules Subscribe'), _('AdGuardHome / Host / DNSMASQ / Domain rules auto-convert'));
-		o.value(Common.URL_HEIDAI, '217heidai AdBlock Lite (' + Common.URL_HEIDAI + ')');
-		o.value(Common.URL_ANTIAD, 'anti-AD Domains (' + Common.URL_ANTIAD + ')');
-		o.value('https://cdn.jsdelivr.net/gh/217heidai/adblockfilters@main/rules/adblockdomain.txt', '217heidai AdBlock Full');
-		o.value('https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt', 'AdGuard DNS Filter');
-		o.default = [Common.URL_HEIDAI, Common.URL_ANTIAD];
-		o.placeholder = 'https://example.com/rules.txt';
-		o.optional = true;
-		o.rmempty = true;
-		o.validate = function (section_id, value) {
-			if (!value) return true;
-			return value.trim().match(/^https?:\/\/[A-Za-z0-9[\]/.?&+_@%=:~#-]+$/) ? true : _('Protocol/URL format not supported');
-		};
+		const feedLink = `<a style="color:#37c;font-weight:bold;" href="${L.url('admin/services/adblock/feeds')}">${_('Custom Feed Editor')}</a>`;
+		const feedNames = Object.keys(feeds);
+		if (feedNames.length > 0) {
+			o = s.taboption('general', form.MultiValue, 'adb_feed', _('Blocklist Sources'), _('Select active rule sources configured in %s (formats are recognized and deduplicated automatically).').format(feedLink));
+			for (const name of feedNames) {
+				const url = String(feeds[name]?.url ?? '').trim();
+				if (!url) continue;
+				o.value(name, `${name} (${shortenUrl(url)})`);
+			}
+			o.optional = true;
+			o.rmempty = true;
+		} else {
+			o = s.taboption('general', form.DummyValue, '_empty_feeds', _('Blocklist Sources'));
+			o.rawhtml = true;
+			o.default = _('No rule sources configured yet. Please add rule URLs in %s first.').format(feedLink);
+		}
 
-		o = s.taboption('general', form.Flag, 'adb_advanced', _('Show Advanced Settings'), _('Show advanced options such as DNS backend, startup trigger, download parameters, firewall policies, DNS report and custom feed editor.'));
+		o = s.taboption('general', form.Flag, 'adb_advanced', _('Show Advanced Settings'), _('Show advanced options such as DNS backend, startup trigger, download parameters, firewall policies and DNS report.'));
 		o.default = '0';
 		o.rmempty = false;
 		o.onchange = function (ev, section_id, value) {
@@ -567,17 +590,6 @@ return view.extend({
 		};
 
 		addSectionNote('general', '_gen_sub', '<hr style="width: 200px; height: 1px;" /><em style="color:#37c;font-weight:bold;">' + _('Changes on this tab needs an adblock service restart to take effect.') + '</em>');
-
-		if (L.isObject(feeds) && Object.keys(feeds).length) {
-			o = s.taboption('general', form.MultiValue, 'adb_feed', _('Blocklist Feed'), _('Optional additional built-in or custom feeds to merge alongside Subscription URLs above.'));
-			for (const feed of Object.keys(feeds)) {
-				const size = String(feeds[feed]?.size ?? '').trim() || '-';
-				const descr = String(feeds[feed]?.descr ?? '').trim() || '-';
-				o.value(feed.trim(), `${feed.trim()} (${size}, ${descr})`);
-			}
-			o.optional = true;
-			o.rmempty = true;
-		}
 
 		o = s.taboption('general', widgets.NetworkSelect, 'adb_trigger', _('Startup Trigger Interface'), _('List of available network interfaces to trigger the adblock start.'));
 		o.multiple = true;
@@ -873,7 +885,7 @@ return view.extend({
 		o.optional = true;
 		o.rmempty = true;
 		o.validate = function (section_id, value) {
-			return (!value || /^[a-zA-Z0-9 \t.:/()[\]!&|<>=+*%\\-]+$/.test(value))
+			return (!value || /^[a-zA-Z0-9 \t.:/()[\]!&|<>=+*%\-]+$/.test(value))
 				? true
 				: _('Invalid characters in the tcpdump filter expression!');
 		};
@@ -901,29 +913,6 @@ return view.extend({
 		o = s.taboption('adv_email', form.Value, 'adb_mailprofile', _('E-Mail Profile'), _('Profile used by \'msmtp\' for adblock notification E-Mails.'));
 		o.placeholder = 'adb_notify';
 		o.rmempty = true;
-
-		/*
-			extended category feed selection tab
-		*/
-		addSectionNote('feeds', '_feeds_sub', '<em style="color:#37c;font-weight:bold;">' + _('Changes on this tab needs an adblock service reload to take effect.') + '</em>');
-
-		const categories = result[2] ? result[2].trim().split('\n') : [];
-		[
-			['_feeds2', _('Hagezi List Selection'), 'adb_hag_feed', 'hag'],
-			['_feeds3', _('IPFire List Selection'), 'adb_ipf_feed', 'ipf'],
-			['_feeds4', _('StevenBlack List Selection'), 'adb_stb_feed', 'stb'],
-			['_feeds5', _('UTCapitole Archive Selection'), 'adb_utc_feed', 'utc']
-		].forEach(function (entry) {
-			addSectionNote('feeds', entry[0], '<hr style="width: 200px; height: 1px;" /><em style="color:#37c;font-weight:bold;">' + entry[1] + '</em>');
-			const catOpt = s.taboption('feeds', form.DynamicList, entry[2], _('Categories'));
-			for (const line of categories) {
-				const cat = line.match(/^(\w+);(.*?)(?:;(.*))?$/);
-				if (!cat || cat[1].trim() !== entry[3]) continue;
-				cat[3] !== undefined ? catOpt.value(cat[3].trim(), cat[2].trim()) : catOpt.value(cat[2].trim());
-			}
-			catOpt.optional = true;
-			catOpt.rmempty = true;
-		});
 
 		/*
 			action buttons
@@ -960,6 +949,11 @@ return view.extend({
 			const isAdv = uci.get('adblock', 'global', 'adb_advanced') === '1';
 			mapEl.classList.toggle('adb-basic-mode', !isAdv);
 			Common.syncNav(isAdv);
+			if (!isAdv) {
+				activateGeneralTab(mapEl);
+				requestAnimationFrame(() => activateGeneralTab(mapEl));
+				setTimeout(() => activateGeneralTab(mapEl), 60);
+			}
 			return mapEl;
 		});
 	},
