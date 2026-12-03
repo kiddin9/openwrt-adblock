@@ -301,6 +301,9 @@ return view.extend({
 	},
 
 	render: function (dnsreport) {
+		if (!Common.isAdvancedEnabled())
+			return Common.renderHiddenPage(_('DNS Report'));
+
 		let content = [{}];
 		if (dnsreport && dnsreport[0]) {
 			try {

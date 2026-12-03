@@ -143,7 +143,6 @@ service_stopped() {
 	# Keep config.change reload triggers registered in procd even after explicit stop
 	if "${adb_init}" enabled; then
 		procd_open_service "adblock" "${adb_init}"
-		service_triggers
 		procd_close_service
 	fi
 }

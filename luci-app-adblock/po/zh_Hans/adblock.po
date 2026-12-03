@@ -1076,3 +1076,9 @@ msgstr "smartdns"
 
 msgid "unbound"
 msgstr "unbound"
+
+msgid "This page belongs to the advanced mode. Enable Advanced Settings in Overview to use it."
+msgstr "此页面属于高级模式，请先在「概览」中勾选并保存「显示高级设置」后再使用。"
+
+msgid "Open Overview"
+msgstr "打开概览设置"

@@ -16,7 +16,9 @@
 					"rename",
 					"order",
 					"commit",
-					"apply"
+					"apply",
+					"confirm",
+					"revert"
 				]
 			},
 			"uci": [

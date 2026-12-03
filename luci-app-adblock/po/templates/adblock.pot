@@ -829,3 +829,9 @@ msgstr ""
 
 msgid "unbound"
 msgstr ""
+
+msgid "This page belongs to the advanced mode. Enable Advanced Settings in Overview to use it."
+msgstr ""
+
+msgid "Open Overview"
+msgstr ""
