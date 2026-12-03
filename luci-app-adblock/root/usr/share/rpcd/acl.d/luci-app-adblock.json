@@ -8,6 +8,15 @@
 			"ubus": {
 				"file": [
 					"write"
+				],
+				"uci": [
+					"add",
+					"set",
+					"delete",
+					"rename",
+					"order",
+					"commit",
+					"apply"
 				]
 			},
 			"uci": [
@@ -21,9 +30,6 @@
 					"write"
 				],
 				"/etc/adblock/adblock.iplist": [
-					"write"
-				],
-				"/etc/adblock/adblock.custom.feeds": [
 					"write"
 				],
 				"/tmp/run/adblock/adblock.search": [
@@ -71,7 +77,8 @@
 			],
 			"file": {
 				"/etc/adblock/*": [
-					"read"
+					"read",
+					"list"
 				],
 				"/var/run/adblock/adblock.runtime.json": [
 					"read",
@@ -100,7 +107,12 @@
 			"ubus": {
 				"file": [
 					"read",
-					"stat"
+					"stat",
+					"list"
+				],
+				"uci": [
+					"get",
+					"changes"
 				]
 			},
 			"uci": [

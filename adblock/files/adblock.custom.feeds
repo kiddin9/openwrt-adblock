@@ -1,8 +1,0 @@
-{
-	"adblockfilters": {
-		"url": "https://cdn.jsdelivr.net/gh/217heidai/adblockfilters@main/rules/adblockdomainlite.txt"
-	},
-	"anti_ad": {
-		"url": "https://cdn.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt"
-	}
-}

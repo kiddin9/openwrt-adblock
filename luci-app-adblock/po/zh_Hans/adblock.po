@@ -132,6 +132,9 @@ msgstr "允许列表修改已保存，重新加载 adblock 模块让更改生效
 msgid "Allowlist saved and adblock is reloading changes automatically."
 msgstr "域名白名单已保存，正在后台自动重载生效。"
 
+msgid "Allowlist saved and rules reload started."
+msgstr "域名已加入白名单，正在后台重新加载规则。"
+
 msgid "Allowlist..."
 msgstr "白名单…"
 
@@ -198,6 +201,9 @@ msgstr "黑名单修改已保存，重新加载 adblock 模块让更改生效。
 msgid "Blocklist saved and adblock is reloading changes automatically."
 msgstr "域名黑名单已保存，正在后台自动重载生效。"
 
+msgid "Blocklist saved and rules reload started."
+msgstr "域名已加入黑名单，正在后台重新加载规则。"
+
 msgid "Blocklist..."
 msgstr "黑名单…"
 
@@ -230,6 +236,9 @@ msgstr "Cloudflare （恶意软件+家长控制）"
 
 msgid "Cloudflare (unfiltered)"
 msgstr "Cloudflare （直通）"
+
+msgid "Configuration has been saved."
+msgstr "配置已保存。"
 
 msgid "Configuration of the adblock package to block ad/abuse domains by using DNS. For further information please check the %s."
 msgstr "支持 AdGuardHome / Host / DNSMASQ / Domain 规则自动识别与 DNS 级广告拦截。更多说明请参阅 %s。"
@@ -272,6 +281,9 @@ msgstr "DNS 查询域名"
 
 msgid "DNS Report"
 msgstr "DNS 统计报告"
+
+msgid "DNS Report capture is currently disabled. Enable 'DNS Report' in Overview > Advanced Settings and save to collect live DNS statistics."
+msgstr "当前尚未启用「DNS 统计报告」，请前往「概览 → 显示高级设置」中勾选「DNS 统计报告」并保存应用后再采集实时统计。"
 
 msgid "DNS Restart Timeout"
 msgstr "DNS 重新启动超时"
@@ -480,6 +492,12 @@ msgstr "填充内置源"
 msgid "Filter"
 msgstr "筛选器"
 
+msgid "Filter Options..."
+msgstr "筛选选项..."
+
+msgid "Filter by domain, client or status..."
+msgstr "按域名、客户端或状态过滤..."
+
 msgid "Filter criteria like date, domain or client (optional)"
 msgstr "过滤条件，例如日期，域名或客户端（可选）"
 
@@ -614,6 +632,9 @@ msgstr "支持且已安装的下载工具列表。"
 
 msgid "Listed MAC addresses are allowed to use the remote DNS bypass."
 msgstr "列出的 MAC 地址允许使用远程直通 DNS 。"
+
+msgid "Live DNS query statistics parsed automatically from local capture. You can filter requests below or add domains directly to your allowlist/blocklist."
+msgstr "以下为自动从本地抓包解析的实时 DNS 查询统计，支持按关键字即时过滤或一键将域名加入黑白名单。"
 
 msgid "Local DNS Enforcement"
 msgstr "本地 DNS 强制"

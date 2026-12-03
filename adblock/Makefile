@@ -7,7 +7,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=adblock
 PKG_VERSION:=4.5.10
-PKG_RELEASE:=4
+PKG_RELEASE:=6
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=Dirk Brenken <dev@brenken.org>
 
@@ -33,7 +33,6 @@ define Package/adblock/conffiles
 /etc/adblock/adblock.allowlist
 /etc/adblock/adblock.blocklist
 /etc/adblock/adblock.iplist
-/etc/adblock/adblock.custom.feeds
 endef
 
 define Build/Prepare
@@ -60,13 +59,22 @@ define Package/adblock/install
 	$(INSTALL_CONF) ./files/adblock.allowlist $(1)/etc/adblock
 	$(INSTALL_CONF) ./files/adblock.blocklist $(1)/etc/adblock
 	$(INSTALL_CONF) ./files/adblock.iplist $(1)/etc/adblock
-	$(INSTALL_CONF) ./files/adblock.custom.feeds $(1)/etc/adblock
 
 	$(INSTALL_DIR) $(1)/www/cgi-bin
 	$(INSTALL_BIN) ./files/adblock.cgi $(1)/www/cgi-bin/adblock
 
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/95-adblock-housekeeping $(1)/etc/uci-defaults
+endef
+
+define Package/adblock/postinst
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ]; then
+	[ -x /etc/uci-defaults/95-adblock-housekeeping ] && /etc/uci-defaults/95-adblock-housekeeping && rm -f /etc/uci-defaults/95-adblock-housekeeping
+	/etc/init.d/adblock enable >/dev/null 2>&1
+	/etc/init.d/adblock boot >/dev/null 2>&1
+fi
+exit 0
 endef
 
 $(eval $(call BuildPackage,adblock))

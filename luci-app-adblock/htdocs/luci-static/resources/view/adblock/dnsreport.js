@@ -5,18 +5,8 @@
 'require uci';
 'require view.adblock.common as Common';
 
-/* separate flags per notification context */
-let listNotMsg = false;
 let mapNotMsg = false;
 
-/*
-	build a domain lookup link as DOM node
-
-	Domain names originate from captured DNS traffic and are only stripped of
-	control characters by the backend, i.e. they may still contain markup
-	characters. Table cells are rendered via innerHTML by LuCI, so the link
-	has to be assembled as a DOM node to keep the domain properly escaped.
-*/
 function makeDomainLink(domain) {
 	return E('a', {
 		'href': 'https://ip-api.com/#' + encodeURIComponent(domain),
@@ -26,98 +16,108 @@ function makeDomainLink(domain) {
 	}, [domain]);
 }
 
-/*
-	button handling
-*/
-function handleAction(ev) {
-	if (ev.target && ev.target.getAttribute('name') === 'blocklist') {
-		ui.showModal(_('Add Blocklist Domain'), [
-			E('p', _('Add this (sub-)domain to your local blocklist.')),
-			E('div', { 'class': 'left', 'style': 'display:flex; flex-direction:column' }, [
-				E('label', { 'style': 'padding-top:.5em' }, [
-					E('input', { 'class': 'cbi-input-text', 'style': 'width:300px', 'spellcheck': 'false', 'id': 'blocklist', 'value': ev.target.getAttribute('value') }, [])
-				])
-			]),
-			E('div', { 'class': 'right' }, [
-				E('button', {
-					'class': 'btn cbi-button',
-					'click': ui.hideModal
-				}, _('Cancel')),
-				' ',
-				E('button', {
-					'class': 'btn cbi-button-action',
-					'click': ui.createHandlerFn(this, function (ev) {
-						const domain = document.getElementById('blocklist').value.trim().toLowerCase();
-						if (!domain
-							|| domain.length > 253
-							|| /[^a-z0-9.-]|^-|-$|\.\.|\.$/.test(domain)) {
-							ui.addNotification(null, E('p', _('Invalid input, please submit a single valid (sub-)domain.')), 'warning');
-							ui.hideModal();
-							return;
-						}
-						L.resolveDefault(fs.read_direct('/etc/adblock/adblock.blocklist'), '')
-							.then(function (res) {
-								const pattern = new RegExp('^' + domain.replace(/[.]/g, '\\.') + '$', 'm');
-								if (res.search(pattern) === -1) {
-									const blocklist = res + domain + '\n';
-									fs.write('/etc/adblock/adblock.blocklist', blocklist);
-									if (!listNotMsg) {
-										listNotMsg = true;
-										ui.addNotification(null, E('p', _('Blocklist modifications have been saved, reload adblock that changes take effect.')), 'info');
-									}
-								}
-								ui.hideModal();
-							});
-					})
-				}, _('Save'))
-			])
-		]);
-		document.getElementById('blocklist').focus();
+function triggerReportGen(topCount, resCount, search, onFail) {
+	return L.resolveDefault(fs.write('/var/run/adblock/adblock.report', ''), '').then(function () {
+		L.resolveDefault(fs.exec_direct('/etc/init.d/adblock', ['report', 'gen', topCount, resCount, search]), '');
+		let attempts = 0;
+		const poller = setInterval(function () {
+			L.resolveDefault(fs.read('/var/run/adblock/adblock.report'), '').then(function (res) {
+				res = (res || '').trim();
+				if (res === '1') {
+					clearInterval(poller);
+					ui.hideModal();
+					location.reload();
+				} else if (res !== '0' && ++attempts >= 25) {
+					clearInterval(poller);
+					if (onFail) onFail();
+					Common.notify(_('Failed to generate adblock report!'), 'error');
+				}
+			});
+		}, 800);
+	});
+}
+
+function showDomainModal(mode, initialDomain) {
+	const isAllow = (mode === 'allowlist');
+	const file = isAllow ? '/etc/adblock/adblock.allowlist' : '/etc/adblock/adblock.blocklist';
+	const title = isAllow ? _('Add Allowlist Domain') : _('Add Blocklist Domain');
+	const desc = isAllow ? _('Add this (sub-)domain to your local allowlist.') : _('Add this (sub-)domain to your local blocklist.');
+	const savedMsg = isAllow
+		? _('Allowlist modifications have been saved, reload adblock that changes take effect.')
+		: _('Blocklist modifications have been saved, reload adblock that changes take effect.');
+	const appliedMsg = isAllow
+		? _('Allowlist saved and rules reload started.')
+		: _('Blocklist saved and rules reload started.');
+
+	function submitDomain(applyNow) {
+		const input = document.getElementById('adb_modal_dom');
+		const domain = (input ? input.value : '').trim().toLowerCase();
+		if (!domain || domain.length > 253 || /[^a-z0-9.-]|^-|-$|\.\.|\.$/.test(domain)) {
+			Common.notify(_('Invalid input, please submit a single valid (sub-)domain.'), 'warning');
+			ui.hideModal();
+			return;
+		}
+		L.resolveDefault(fs.read_direct(file), '').then(function (res) {
+			const pattern = new RegExp('^' + domain.replace(/[.]/g, '\\.') + '$', 'm');
+			const nextContent = (res.search(pattern) === -1)
+				? ((res && !res.endsWith('\n') ? res + '\n' : res) + domain + '\n')
+				: res;
+			return fs.write(file, nextContent).then(function () {
+				ui.hideModal();
+				if (applyNow && uci.get('adblock', 'global', 'adb_enabled') === '1') {
+					return L.resolveDefault(fs.exec_direct('/etc/init.d/adblock', ['reload']), '').then(function () {
+						Common.notify(appliedMsg, 'info');
+					});
+				}
+				Common.notify(savedMsg, 'info');
+			});
+		});
 	}
 
-	if (ev.target && ev.target.getAttribute('name') === 'allowlist') {
-		ui.showModal(_('Add Allowlist Domain'), [
-			E('p', _('Add this (sub-)domain to your local allowlist.')),
-			E('div', { 'class': 'left', 'style': 'display:flex; flex-direction:column' }, [
-				E('label', { 'style': 'padding-top:.5em' }, [
-					E('input', { 'class': 'cbi-input-text', 'style': 'width:300px', 'spellcheck': 'false', 'id': 'allowlist', 'value': ev.target.getAttribute('value') }, [])
-				])
-			]),
-			E('div', { 'class': 'right' }, [
-				E('button', {
-					'class': 'btn cbi-button',
-					'click': ui.hideModal
-				}, _('Cancel')),
-				' ',
-				E('button', {
-					'class': 'btn cbi-button-action',
-					'click': ui.createHandlerFn(this, function (ev) {
-						const domain = document.getElementById('allowlist').value.trim().toLowerCase();
-						if (!domain
-							|| domain.length > 253
-							|| /[^a-z0-9.-]|^-|-$|\.\.|\.$/.test(domain)) {
-							ui.addNotification(null, E('p', _('Invalid input, please submit a single valid (sub-)domain.')), 'warning');
-							ui.hideModal();
-							return;
-						}
-						L.resolveDefault(fs.read_direct('/etc/adblock/adblock.allowlist'), '')
-							.then(function (res) {
-								const pattern = new RegExp('^' + domain.replace(/[.]/g, '\\.') + '$', 'm');
-								if (res.search(pattern) === -1) {
-									const allowlist = res + domain + '\n';
-									fs.write('/etc/adblock/adblock.allowlist', allowlist);
-									if (!listNotMsg) {
-										listNotMsg = true;
-										ui.addNotification(null, E('p', _('Allowlist modifications have been saved, reload adblock that changes take effect.')), 'info');
-									}
-								}
-								ui.hideModal();
-							});
-					})
-				}, _('Save'))
+	ui.showModal(title, [
+		E('p', desc),
+		E('div', { 'class': 'left', 'style': 'display:flex; flex-direction:column' }, [
+			E('label', { 'style': 'padding-top:.5em' }, [
+				E('input', {
+					'class': 'cbi-input-text',
+					'style': 'width:320px',
+					'spellcheck': 'false',
+					'id': 'adb_modal_dom',
+					'value': initialDomain || ''
+				})
 			])
-		]);
-		document.getElementById('allowlist').focus();
+		]),
+		E('div', { 'class': 'right', 'style': 'margin-top:1em' }, [
+			E('button', { 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
+			' ',
+			E('button', { 'class': 'btn cbi-button-action', 'click': () => submitDomain(false) }, _('Save')),
+			' ',
+			E('button', { 'class': 'btn cbi-button-positive important', 'click': () => submitDomain(true) }, _('Save & Apply'))
+		])
+	]);
+	document.getElementById('adb_modal_dom')?.focus();
+}
+
+function handleAction(ev) {
+	if (ev && ev.target) {
+		const name = ev.target.getAttribute('name');
+		if (name === 'blocklist' || name === 'allowlist') {
+			return showDomainModal(name, ev.target.getAttribute('value'));
+		}
+	}
+
+	if (ev === 'quick_refresh') {
+		const btn = document.getElementById('btnQuickRefresh');
+		if (btn) {
+			btn.disabled = true;
+			btn.classList.add('spinning');
+		}
+		return triggerReportGen('10', '100', '+', function () {
+			if (btn) {
+				btn.disabled = false;
+				btn.classList.remove('spinning');
+			}
+		});
 	}
 
 	if (ev === 'search') {
@@ -127,7 +127,7 @@ function handleAction(ev) {
 				E('label', { 'style': 'padding-top:.5em', 'id': 'run' }, [
 					E('input', {
 						'class': 'cbi-input-text',
-						'placeholder': 'google.com',
+						'placeholder': 'example.com',
 						'style': 'width:300px',
 						'spellcheck': 'false',
 						'id': 'search'
@@ -142,7 +142,7 @@ function handleAction(ev) {
 					'style': 'width: 100% !important; padding: 5px; font-family: monospace',
 					'readonly': 'readonly',
 					'wrap': 'off',
-					'rows': 20
+					'rows': 18
 				})
 			]),
 			E('div', { 'class': 'right' }, [
@@ -159,15 +159,16 @@ function handleAction(ev) {
 				' ',
 				E('button', {
 					'class': 'btn cbi-button-action',
-					'click': ui.createHandlerFn(this, function (ev) {
+					'click': ui.createHandlerFn(this, function (e) {
 						const domain = document.getElementById('search').value.trim().toLowerCase().replace(/[^a-z0-9.-]/g, '');
-						document.getElementById('run').classList.add("spinning");
+						if (!domain) return;
+						document.getElementById('run').classList.add('spinning');
 						document.getElementById('search').value = domain;
 						document.getElementById('result').textContent = _('The search is running, please wait...');
 
-						const modal = ev.target.closest('.modal');
+						const modal = e.target.closest('.modal');
 						const buttons = modal ? modal.querySelectorAll('button') : [];
-						buttons.forEach(function (btn) { btn.disabled = true; });
+						buttons.forEach(btn => btn.disabled = true);
 
 						if (window._adbSearchPoller) {
 							clearInterval(window._adbSearchPoller);
@@ -178,39 +179,35 @@ function handleAction(ev) {
 							let attempts = 0;
 							window._adbSearchPoller = setInterval(function () {
 								attempts++;
-								/* stop polling once the modal has been closed */
 								if (!document.getElementById('result')) {
 									clearInterval(window._adbSearchPoller);
 									window._adbSearchPoller = null;
 									return;
 								}
 								L.resolveDefault(fs.read('/var/run/adblock/adblock.search'), '').then(function (res) {
-									if (!document.getElementById('result')) {
-										return;
-									}
+									if (!document.getElementById('result')) return;
 									if (res && res.trim()) {
 										clearInterval(window._adbSearchPoller);
 										window._adbSearchPoller = null;
 										document.getElementById('result').textContent = res.trim();
-										document.getElementById('run').classList.remove("spinning");
+										document.getElementById('run').classList.remove('spinning');
 										document.getElementById('search').value = '';
-										buttons.forEach(function (btn) { btn.disabled = false; });
-									} else if (attempts >= 60) {
+										buttons.forEach(btn => btn.disabled = false);
+									} else if (attempts >= 90) {
 										clearInterval(window._adbSearchPoller);
 										window._adbSearchPoller = null;
 										document.getElementById('result').textContent = _('No Search results!');
-										document.getElementById('run').classList.remove("spinning");
-										buttons.forEach(function (btn) { btn.disabled = false; });
+										document.getElementById('run').classList.remove('spinning');
+										buttons.forEach(btn => btn.disabled = false);
 									}
 								});
-							}, 3000);
+							}, 1000);
 						});
-						document.getElementById('search').focus();
 					})
 				}, _('Search'))
 			])
 		]);
-		document.getElementById('search').focus();
+		document.getElementById('search')?.focus();
 	}
 
 	if (ev === 'refresh') {
@@ -218,12 +215,8 @@ function handleAction(ev) {
 			E('div', { 'class': 'left', 'style': 'display:flex; flex-direction:column' }, [
 				E('label', { 'class': 'cbi-input-select', 'style': 'padding-top:.5em' }, [
 					E('select', { 'class': 'cbi-input-select', 'id': 'top_count' }, [
-						E('option', { 'value': '10' }, '10'),
-						E('option', { 'value': '20' }, '20'),
-						E('option', { 'value': '30' }, '30'),
-						E('option', { 'value': '40' }, '40'),
-						E('option', { 'value': '50' }, '50')
-					]),
+						['10', '20', '30', '40', '50'].map(v => E('option', { 'value': v }, v))
+					].flat()),
 					'\xa0\xa0\xa0',
 					_('max. top statistics')
 				])
@@ -231,12 +224,8 @@ function handleAction(ev) {
 			E('div', { 'class': 'left', 'style': 'display:flex; flex-direction:column' }, [
 				E('label', { 'class': 'cbi-input-select', 'style': 'padding-top:.5em' }, [
 					E('select', { 'class': 'cbi-input-select', 'id': 'res_count' }, [
-						E('option', { 'value': '50' }, '50'),
-						E('option', { 'value': '100' }, '100'),
-						E('option', { 'value': '150' }, '150'),
-						E('option', { 'value': '250' }, '250'),
-						E('option', { 'value': '500' }, '500')
-					]),
+						['50', '100', '150', '250', '500'].map(v => E('option', { 'value': v, 'selected': v === '100' ? 'selected' : null }, v))
+					].flat()),
 					'\xa0\xa0\xa0',
 					_('max. result set size')
 				])
@@ -248,111 +237,80 @@ function handleAction(ev) {
 					_('Filter criteria like date, domain or client (optional)')
 				])
 			]),
-			E('div', { 'class': 'right' }, [
-				E('button', {
-					'class': 'btn cbi-button',
-					'click': ui.hideModal
-				}, _('Cancel')),
+			E('div', { 'class': 'right', 'style': 'margin-top:1em' }, [
+				E('button', { 'class': 'btn cbi-button', 'click': ui.hideModal }, _('Cancel')),
 				' ',
 				E('button', {
 					'id': 'refresh',
 					'class': 'btn cbi-button-action',
 					'click': function () {
-						document.querySelectorAll('.cbi-page-actions button').forEach(b => b.disabled = true);
-						document.querySelectorAll('.modal .right button').forEach(b => b.disabled = true);
+						document.querySelectorAll('.cbi-page-actions button, .modal .right button').forEach(b => b.disabled = true);
 						this.blur();
 						this.classList.add('spinning');
 						const top_count = document.getElementById('top_count').value;
 						const res_count = document.getElementById('res_count').value;
 						const search = document.getElementById('rep_filter').value.trim().replace(/[^\w.\-:]/g, '') || '+';
-						L.resolveDefault(fs.write('/var/run/adblock/adblock.report', ''), '').then(function () {
-							L.resolveDefault(fs.exec_direct('/etc/init.d/adblock', ['report', 'gen', top_count, res_count, search]), '');
-							let attempts = 0;
-							let poller = setInterval(function () {
-								L.resolveDefault(fs.read('/var/run/adblock/adblock.report'), '').then(function (res) {
-									res = (res || '').trim();
-									if (res === '1') {
-										clearInterval(poller);
-										ui.hideModal();
-										location.reload();
-									} else if (res === '0') {
-										// keep polling
-									} else {
-										attempts++;
-										if (attempts >= 10) {
-											clearInterval(poller);
-											ui.hideModal();
-											document.querySelectorAll('.cbi-page-actions button').forEach(b => b.disabled = false);
-											ui.addNotification(null, E('p', _('Failed to generate adblock report!')), 'error');
-										}
-									}
-								});
-							}, 3000);
+						triggerReportGen(top_count, res_count, search, function () {
+							ui.hideModal();
+							document.querySelectorAll('.cbi-page-actions button').forEach(b => b.disabled = false);
 						});
 					}
 				}, _('Refresh'))
 			])
 		]);
-		document.getElementById('refresh').focus();
+		document.getElementById('refresh')?.focus();
 	}
 
 	if (ev === 'map') {
 		const modal = ui.showModal(null, [
-			E('div', {
-				id: 'mapModal',
-				style: 'position: relative;'
-			}, [
+			E('div', { id: 'mapModal', style: 'position: relative;' }, [
 				E('iframe', {
 					id: 'mapFrame',
 					src: L.resource('view/adblock/map.html'),
 					style: 'width: 100%; height: 80vh; border: none;'
-				}),
+				})
 			]),
 			E('div', { 'class': 'right' }, [
 				E('button', {
 					'class': 'btn cbi-button',
-					'click': ui.createHandlerFn(this, function (ev) {
+					'click': function () {
 						ui.hideModal();
 						sessionStorage.removeItem('mapData');
-						location.reload();
-					})
+					}
 				}, _('Cancel')),
 				' ',
 				E('button', {
 					'class': 'btn cbi-button-action',
-					'click': ui.createHandlerFn(this, function (ev) {
-						const iframe = document.getElementById('mapFrame');
-						iframe.contentWindow.location.reload();
-					})
+					'click': function () {
+						document.getElementById('mapFrame')?.contentWindow?.location.reload();
+					}
 				}, _('Map Reset'))
 			])
 		]);
 		modal.style.maxWidth = '90%';
-		document.getElementById('mapModal').focus();
+		document.getElementById('mapModal')?.focus();
 	}
 }
 
 return view.extend({
 	load: function () {
 		return Promise.all([
-			L.resolveDefault(fs.exec_direct('/etc/init.d/adblock', ['report', 'json', '10', '50', '+']), ''),
+			L.resolveDefault(fs.exec_direct('/etc/init.d/adblock', ['report', 'json', '10', '100', '+']), ''),
 			uci.load('adblock')
 		]);
 	},
 
 	render: function (dnsreport) {
-		let content = [];
-
-		if (dnsreport) {
+		let content = [{}];
+		if (dnsreport && dnsreport[0]) {
 			try {
-				content = JSON.parse(dnsreport[0]);
-			} catch (e) {
-				content[0] = "";
-			}
-		} else {
-			content[0] = "";
+				const parsed = JSON.parse(dnsreport[0]);
+				if (Array.isArray(parsed) && parsed[0]) content = parsed;
+			} catch (e) { }
 		}
 
+		const reportEnabled = uci.get('adblock', 'global', 'adb_report') === '1';
+		const mapEnabled = uci.get('adblock', 'global', 'adb_map') === '1';
 		const total = Number(content[0].total || 0);
 		const blocked = Number(content[0].blocked || 0);
 		const allowed = Math.max(total - blocked, 0);
@@ -361,63 +319,37 @@ return view.extend({
 			percent = total > 0 ? (blocked / total) * 100 : 0;
 		}
 
-		/*
-			scoped theme palette
-
-			Neutral surfaces are derived from translucent grey so they work on top
-			of any LuCI theme background. Only the semantic colors are switched per
-			color scheme, and both variants are chosen to stay readable either way.
-		*/
 		const style = E('style', { 'type': 'text/css' }, [
-			'#adb-dash {' +
-			'--adb-card-bg: rgba(128,128,128,.07);' +
-			'--adb-card-border: rgba(128,128,128,.28);' +
-			'--adb-track: rgba(128,128,128,.25);' +
-			'--adb-muted: GrayText;' +
-			'--adb-blocked: #c0392b;' +
-			'--adb-allowed: #1f8a5f;' +
-			'--adb-neutral: #2f6fb0;' +
-			'--adb-warn: #a8760a;' +
-			'--adb-blocked-bg: rgba(192,57,43,.14);' +
-			'--adb-allowed-bg: rgba(31,138,95,.14);' +
-			'--adb-warn-bg: rgba(168,118,10,.16);' +
-			'}' +
-			'@media (prefers-color-scheme: dark) {' +
-			'#adb-dash {' +
-			'--adb-blocked: #e8897e;' +
-			'--adb-allowed: #63c79b;' +
-			'--adb-neutral: #7fb3e8;' +
-			'--adb-warn: #d9ab4e;' +
-			'}}' +
-			'#adb-dash .adb-grid { display: grid; gap: .75em; margin-bottom: 1em; }' +
-			'#adb-dash .adb-kpis { grid-template-columns: repeat(auto-fit, minmax(min(9em, 100%), 1fr)); }' +
-			'#adb-dash .adb-tops { grid-template-columns: repeat(auto-fit, minmax(min(16em, 100%), 1fr)); }' +
-			'#adb-dash .adb-card { background: var(--adb-card-bg); border: 1px solid var(--adb-card-border); border-radius: 8px; padding: .7em .9em; min-width: 0; overflow-wrap: break-word; }' +
-			'#adb-dash .adb-label { font-size: .85em; color: var(--adb-muted); }' +
-			'#adb-dash .adb-value { font-size: 1.6em; line-height: 1.3; font-variant-numeric: tabular-nums; }' +
-			'#adb-dash .adb-head { display: flex; align-items: baseline; justify-content: space-between; gap: .75em; flex-wrap: wrap; margin: 0 0 .5em; }' +
-			'#adb-dash .adb-head h3 { margin: 0; }' +
-			'#adb-dash .adb-time { font-family: monospace; font-size: .85em; color: var(--adb-muted); }' +
-			'#adb-dash .adb-rate { display: flex; align-items: center; gap: .75em; }' +
-			'#adb-dash .adb-donut { width: 3.4em; height: 3.4em; flex: 0 0 auto; }' +
-			'#adb-dash .adb-arc { transition: stroke-dasharray .6s ease-out; }' +
-			'#adb-dash .adb-row { margin-bottom: .55em; }' +
-			'#adb-dash .adb-row:last-child { margin-bottom: 0; }' +
-			'#adb-dash .adb-row-top { display: flex; justify-content: space-between; gap: .75em; font-size: .9em; margin-bottom: .2em; }' +
-			'#adb-dash .adb-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }' +
-			'#adb-dash .adb-row-cnt { color: var(--adb-muted); font-variant-numeric: tabular-nums; }' +
-			'#adb-dash .adb-bar { height: 3px; background: var(--adb-track); border-radius: 2px; }' +
-			'#adb-dash .adb-bar > div { height: 3px; border-radius: 2px; }' +
-			'#adb-dash .adb-badge { display: inline-block; padding: 0 .5em; border-radius: 4px; font-size: .85em; }' +
-			'#adb-dash .adb-nx { background: var(--adb-blocked-bg); color: var(--adb-blocked); }' +
-			'#adb-dash .adb-ok { background: var(--adb-allowed-bg); color: var(--adb-allowed); }' +
-			'#adb-dash .adb-sf { background: var(--adb-warn-bg); color: var(--adb-warn); }' +
-			'@media (prefers-reduced-motion: reduce) { #adb-dash .adb-arc { transition: none; } }'
+			'#adb-dash{--adb-card-bg:rgba(128,128,128,.07);--adb-card-border:rgba(128,128,128,.28);--adb-track:rgba(128,128,128,.25);--adb-muted:GrayText;--adb-blocked:#c0392b;--adb-allowed:#1f8a5f;--adb-neutral:#2f6fb0;--adb-warn:#a8760a;--adb-blocked-bg:rgba(192,57,43,.14);--adb-allowed-bg:rgba(31,138,95,.14);--adb-warn-bg:rgba(168,118,10,.16)}' +
+			'@media (prefers-color-scheme:dark){#adb-dash{--adb-blocked:#e8897e;--adb-allowed:#63c79b;--adb-neutral:#7fb3e8;--adb-warn:#d9ab4e}}' +
+			'#adb-dash .adb-grid{display:grid;gap:.75em;margin-bottom:1em}' +
+			'#adb-dash .adb-kpis{grid-template-columns:repeat(auto-fit,minmax(min(9em,100%),1fr))}' +
+			'#adb-dash .adb-tops{grid-template-columns:repeat(auto-fit,minmax(min(16em,100%),1fr))}' +
+			'#adb-dash .adb-card{background:var(--adb-card-bg);border:1px solid var(--adb-card-border);border-radius:8px;padding:.7em .9em;min-width:0;overflow-wrap:break-word}' +
+			'#adb-dash .adb-tip{background:var(--adb-warn-bg);border:1px solid var(--adb-warn);color:var(--adb-warn);border-radius:6px;padding:.55em .85em;margin-bottom:.85em}' +
+			'#adb-dash .adb-label{font-size:.85em;color:var(--adb-muted)}' +
+			'#adb-dash .adb-value{font-size:1.6em;line-height:1.3;font-variant-numeric:tabular-nums}' +
+			'#adb-dash .adb-head{display:flex;align-items:center;justify-content:space-between;gap:.75em;flex-wrap:wrap;margin:0 0 .5em}' +
+			'#adb-dash .adb-head h3{margin:0}' +
+			'#adb-dash .adb-time{font-family:monospace;font-size:.85em;color:var(--adb-muted)}' +
+			'#adb-dash .adb-rate{display:flex;align-items:center;gap:.75em}' +
+			'#adb-dash .adb-donut{width:3.4em;height:3.4em;flex:0 0 auto}' +
+			'#adb-dash .adb-arc{transition:stroke-dasharray .6s ease-out}' +
+			'#adb-dash .adb-row{margin-bottom:.55em}' +
+			'#adb-dash .adb-row:last-child{margin-bottom:0}' +
+			'#adb-dash .adb-row-top{display:flex;justify-content:space-between;gap:.75em;font-size:.9em;margin-bottom:.2em}' +
+			'#adb-dash .adb-row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+			'#adb-dash .adb-row-cnt{color:var(--adb-muted);font-variant-numeric:tabular-nums}' +
+			'#adb-dash .adb-bar{height:3px;background:var(--adb-track);border-radius:2px}' +
+			'#adb-dash .adb-bar > div{height:3px;border-radius:2px}' +
+			'#adb-dash .adb-badge{display:inline-block;padding:.05em .55em;border-radius:4px;font-size:.85em;white-space:nowrap}' +
+			'#adb-dash .adb-nx{background:var(--adb-blocked-bg);color:var(--adb-blocked)}' +
+			'#adb-dash .adb-ok{background:var(--adb-allowed-bg);color:var(--adb-allowed)}' +
+			'#adb-dash .adb-sf{background:var(--adb-warn-bg);color:var(--adb-warn)}' +
+			'@media (prefers-reduced-motion:reduce){#adb-dash .adb-arc{transition:none}}'
 		]);
 
-		function fmtNum(num) {
-			return Number(num || 0).toLocaleString();
-		}
+		const fmtNum = num => Number(num || 0).toLocaleString();
 
 		function kpiCard(label, value, color) {
 			return E('div', { 'class': 'adb-card' }, [
@@ -426,14 +358,11 @@ return view.extend({
 			]);
 		}
 
-		/* SVG needs createElementNS, E() cannot be used here */
 		function makeDonut(pct) {
 			const ns = 'http://www.w3.org/2000/svg';
 			function svgNode(tag, attrs) {
 				const node = document.createElementNS(ns, tag);
-				for (const key in attrs) {
-					node.setAttribute(key, attrs[key]);
-				}
+				for (const key in attrs) node.setAttribute(key, attrs[key]);
 				return node;
 			}
 			const svg = svgNode('svg', { 'class': 'adb-donut', 'viewBox': '0 0 42 42', 'role': 'img' });
@@ -450,7 +379,6 @@ return view.extend({
 				'stroke-dasharray': '0 100', 'stroke-dashoffset': '25'
 			});
 			svg.appendChild(arc);
-			/* run once the node is attached, so the transition applies */
 			setTimeout(function () {
 				arc.setAttribute('stroke-dasharray', pct.toFixed(2) + ' ' + (100 - pct).toFixed(2));
 			}, 50);
@@ -500,38 +428,34 @@ return view.extend({
 			const rows = [];
 			for (let i = 0; i < requests.length; i++) {
 				const request = requests[i];
+				const statusLabel = request.rc === 'NX' ? _('Blocked') : (request.rc === 'SF' ? 'ServFail' : _('Allowed'));
 				if (filter) {
 					const haystack = [request.date, request.time, request.client,
-					request.iface, request.type, request.domain, request.rc].join(' ').toLowerCase();
-					if (haystack.indexOf(filter) === -1) {
-						continue;
-					}
+						request.iface, request.type, request.domain, request.rc, statusLabel].join(' ').toLowerCase();
+					if (haystack.indexOf(filter) === -1) continue;
 				}
 				let button, badge;
 				if (request.rc === 'NX') {
-					badge = E('span', { 'class': 'adb-badge adb-nx' }, [request.rc]);
+					badge = E('span', { 'class': 'adb-badge adb-nx' }, [statusLabel]);
 					button = E('button', {
 						'class': 'btn cbi-button cbi-button-positive',
 						'style': 'word-break: inherit',
 						'name': 'allowlist',
-						'title': 'Add to Allowlist',
 						'value': request.domain,
 						'click': handleAction
 					}, [_('Allowlist...')]);
 				} else {
 					badge = E('span', {
 						'class': 'adb-badge ' + (request.rc === 'SF' ? 'adb-sf' : 'adb-ok')
-					}, [request.rc]);
+					}, [statusLabel]);
 					button = E('button', {
 						'class': 'btn cbi-button cbi-button-negative',
 						'style': 'word-break: inherit',
 						'name': 'blocklist',
-						'title': 'Add to Blocklist',
 						'value': request.domain,
 						'click': handleAction
 					}, [_('Blocklist...')]);
 				}
-				/* plain strings in table cells are rendered via innerHTML, pass the captured values as text nodes */
 				rows.push([
 					E('span', {}, [request.date]),
 					E('span', {}, [request.time]),
@@ -550,17 +474,65 @@ return view.extend({
 		const timeframe = (content[0].start_date || '-') + ' ' + (content[0].start_time || '-') +
 			' \u2192 ' + (content[0].end_date || '-') + ' ' + (content[0].end_time || '-');
 
+		const actionBtns = [
+			E('button', {
+				'class': 'btn cbi-button cbi-button-apply',
+				'style': 'float:none;margin-right:.4em;',
+				'click': function () {
+					window.open('https://adblock.turtlecute.org/', '_blank', 'noopener,noreferrer');
+				}
+			}, [_('Adblock Test')])
+		];
+
+		if (mapEnabled) {
+			actionBtns.push(E('button', {
+				'class': 'btn cbi-button cbi-button-apply',
+				'style': 'float:none;margin-right:.4em;',
+				'click': ui.createHandlerFn(this, function () {
+					if (Array.isArray(content[1]) && content[1].length > 1) {
+						sessionStorage.setItem('mapData', JSON.stringify(content[1]));
+						return handleAction('map');
+					}
+					if (!mapNotMsg) {
+						mapNotMsg = true;
+						Common.notify(_('No GeoIP Map data!'), 'info');
+					}
+				})
+			}, [_('Map')]));
+		}
+
+		actionBtns.push(
+			E('button', {
+				'class': 'btn cbi-button cbi-button-apply',
+				'style': 'float:none;margin-right:.4em;',
+				'click': ui.createHandlerFn(this, () => handleAction('search'))
+			}, [_('Blocklist Search...')]),
+			E('button', {
+				'class': 'btn cbi-button cbi-button-action',
+				'style': 'float:none;margin-right:.4em;',
+				'click': ui.createHandlerFn(this, () => handleAction('refresh'))
+			}, [_('Filter Options...')]),
+			E('button', {
+				'class': 'btn cbi-button cbi-button-positive important',
+				'style': 'float:none;',
+				'id': 'btnQuickRefresh',
+				'click': ui.createHandlerFn(this, () => handleAction('quick_refresh'))
+			}, [_('Refresh')])
+		);
+
 		const page = E('div', { 'class': 'cbi-map', 'id': 'adb-dash' }, [
 			style,
 			E('div', { 'class': 'cbi-section' }, [
-				E('p', _('This tab displays the most recently generated DNS report. Use the \'Refresh\' button to update it.')),
+				!reportEnabled
+					? E('div', { 'class': 'adb-tip' }, [_('DNS Report capture is currently disabled. Enable \'DNS Report\' in Overview > Advanced Settings and save to collect live DNS statistics.')])
+					: E('p', _('Live DNS query statistics parsed automatically from local capture. You can filter requests below or add domains directly to your allowlist/blocklist.')),
 				E('div', { 'class': 'adb-head' }, [
 					E('h3', {}, [_('Overview')]),
 					E('span', { 'class': 'adb-time' }, [timeframe])
 				]),
 				E('div', { 'class': 'adb-grid adb-kpis' }, [
 					kpiCard(_('Total'), fmtNum(total), null),
-					kpiCard(_('Blocked'), fmtNum(blocked), 'blocked'),
+				kpiCard(_('Blocked'), fmtNum(blocked), 'blocked'),
 					kpiCard(_('Allowed'), fmtNum(allowed), 'allowed'),
 					E('div', { 'class': 'adb-card adb-rate' }, [
 						makeDonut(percent),
@@ -580,69 +552,18 @@ return view.extend({
 					E('input', {
 						'type': 'text',
 						'class': 'cbi-input-text',
-						'style': 'width:14em',
+						'style': 'width:16em',
 						'spellcheck': 'false',
-						'placeholder': _('Filter'),
-						'keyup': function (ev) {
+						'placeholder': _('Filter by domain, client or status...'),
+						'input': function (ev) {
 							updateRequests(ev.target.value.trim().toLowerCase());
 						}
 					})
 				]),
 				tbl_requests
 			]),
-			E('div', { 'class': 'cbi-page-actions' }, [
-				E('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'style': 'float:none;margin-right:.4em;',
-					'id': 'btnTest',
-					'title': 'Adblock Test',
-					'click': function () {
-						window.open('https://adblock.turtlecute.org/', '_blank', 'noopener,noreferrer');
-					}
-				}, [_('Adblock Test')]),
-				E('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'style': 'float:none;margin-right:.4em;',
-					'id': 'btnMap',
-					'title': 'Map',
-					'disabled': 'disabled',
-					'click': ui.createHandlerFn(this, function () {
-						if (Array.isArray(content[1]) && content[1].length > 1) {
-							sessionStorage.setItem('mapData', JSON.stringify(content[1]));
-							return handleAction('map');
-						} else {
-							if (!mapNotMsg) {
-								mapNotMsg = true;
-								return ui.addNotification(null, E('p', _('No GeoIP Map data!')), 'info');
-							}
-						}
-					})
-				}, [_('Map')]),
-				E('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'style': 'float:none;margin-right:.4em;',
-					'title': 'Blocklist Search',
-					'click': ui.createHandlerFn(this, function () {
-						return handleAction('search');
-					})
-				}, [_('Blocklist Search...')]),
-				E('button', {
-					'class': 'btn cbi-button cbi-button-positive important',
-					'style': 'float:none;margin-right:.4em;',
-					'title': 'Refresh',
-					'click': ui.createHandlerFn(this, function () {
-						return handleAction('refresh');
-					})
-				}, [_('Refresh...')])
-			])
+			E('div', { 'class': 'cbi-page-actions' }, actionBtns)
 		]);
-
-		if (uci.get('adblock', 'global', 'adb_map') === '1') {
-			const btn = page.querySelector('#btnMap');
-			if (btn) {
-				btn.removeAttribute('disabled');
-			}
-		}
 
 		Common.syncNav();
 		return page;

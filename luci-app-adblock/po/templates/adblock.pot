@@ -95,6 +95,9 @@ msgstr ""
 msgid "Allowlist saved and adblock is reloading changes automatically."
 msgstr ""
 
+msgid "Allowlist saved and rules reload started."
+msgstr ""
+
 msgid "Allowlist..."
 msgstr ""
 
@@ -152,6 +155,9 @@ msgstr ""
 msgid "Blocklist saved and adblock is reloading changes automatically."
 msgstr ""
 
+msgid "Blocklist saved and rules reload started."
+msgstr ""
+
 msgid "Blocklist..."
 msgstr ""
 
@@ -162,9 +168,6 @@ msgid "Cancel"
 msgstr ""
 
 msgid "Changes on this tab needs an adblock service restart to take effect."
-msgstr ""
-
-msgid "Clear"
 msgstr ""
 
 msgid "Client"
@@ -185,12 +188,6 @@ msgstr ""
 msgid "Custom Feed Editor"
 msgstr ""
 
-msgid "Custom feed file saved and rules reload started."
-msgstr ""
-
-msgid "Custom feed file saved."
-msgstr ""
-
 msgid "DNS Backend"
 msgstr ""
 
@@ -204,6 +201,9 @@ msgid "DNS Lookup Domain"
 msgstr ""
 
 msgid "DNS Report"
+msgstr ""
+
+msgid "DNS Report capture is currently disabled. Enable 'DNS Report' in Overview > Advanced Settings and save to collect live DNS statistics."
 msgstr ""
 
 msgid "DNS Restart Timeout"
@@ -239,9 +239,6 @@ msgstr ""
 msgid "Don't check SSL server certificates during download."
 msgstr ""
 
-msgid "Download"
-msgstr ""
-
 msgid "Download Insecure"
 msgstr ""
 
@@ -252,9 +249,6 @@ msgid "Download Retries"
 msgstr ""
 
 msgid "Download Utility"
-msgstr ""
-
-msgid "Duplicate feed name: %s"
 msgstr ""
 
 msgid "E-Mail Notification"
@@ -371,10 +365,10 @@ msgstr ""
 msgid "Feed Name"
 msgstr ""
 
-msgid "Feed name already used"
+msgid "Filter Options..."
 msgstr ""
 
-msgid "Filter"
+msgid "Filter by domain, client or status..."
 msgstr ""
 
 msgid "Filter criteria like date, domain or client (optional)"
@@ -446,9 +440,6 @@ msgstr ""
 msgid "Invalid characters in the tcpdump filter expression!"
 msgstr ""
 
-msgid "Invalid feed name: %s"
-msgstr ""
-
 msgid "Invalid input, please submit a single valid (sub-)domain."
 msgstr ""
 
@@ -489,6 +480,9 @@ msgid "List of supported and fully pre-configured download utilities."
 msgstr ""
 
 msgid "Listed MAC addresses are allowed to use the remote DNS bypass."
+msgstr ""
+
+msgid "Live DNS query statistics parsed automatically from local capture. You can filter requests below or add domains directly to your allowlist/blocklist."
 msgstr ""
 
 msgid "Local DNS Enforcement"
@@ -534,9 +528,6 @@ msgid "No matching DNS requests."
 msgstr ""
 
 msgid "No new data!"
-msgstr ""
-
-msgid "No rule sources configured yet. Please add rule URLs in %s first."
 msgstr ""
 
 msgid "Normal Priority"
@@ -641,9 +632,6 @@ msgstr ""
 msgid "Resolve reporting IP addresses by using reverse DNS (PTR) lookups."
 msgstr ""
 
-msgid "Restore Defaults"
-msgstr ""
-
 msgid "Result"
 msgstr ""
 
@@ -674,12 +662,6 @@ msgstr ""
 msgid "Save & Apply"
 msgstr ""
 
-msgid "Save & Reload"
-msgstr ""
-
-msgid "Save & Restart"
-msgstr ""
-
 msgid "Search"
 msgstr ""
 
@@ -701,9 +683,6 @@ msgstr ""
 msgid "Settings"
 msgstr ""
 
-msgid "Settings saved (service is currently disabled)."
-msgstr ""
-
 msgid "Shift DNS Blocklist"
 msgstr ""
 
@@ -720,9 +699,6 @@ msgid "Startup Trigger Interface"
 msgstr ""
 
 msgid "Status"
-msgstr ""
-
-msgid "Stop"
 msgstr ""
 
 msgid "Subscribe Rules Data"
@@ -770,16 +746,10 @@ msgstr ""
 msgid "The top level domain compression removes thousands of needless host entries from the final DNS blocklist."
 msgstr ""
 
-msgid "The uploaded file is no valid custom feed file."
-msgstr ""
-
 msgid "This is the local adblock allowlist to always-allow certain domains.<br /> <em><b>Please note:</b></em> add only one domain per line. Comments introduced with '#' are allowed - ip addresses, wildcards and regex are not."
 msgstr ""
 
 msgid "This is the local adblock blocklist to always-block certain domains.<br /> <em><b>Please note:</b></em> add only one domain per line. Comments introduced with '#' are allowed - ip addresses, wildcards and regex are not."
-msgstr ""
-
-msgid "This tab displays the most recently generated DNS report. Use the 'Refresh' button to update it."
 msgstr ""
 
 msgid "Time"
@@ -822,15 +792,6 @@ msgid "Unable to save modifications: %s"
 msgstr ""
 
 msgid "Update time (every day)"
-msgstr ""
-
-msgid "Upload"
-msgstr ""
-
-msgid "Upload of the custom feed file failed: %s"
-msgstr ""
-
-msgid "Use 2-32 letters, numbers or underscores"
 msgstr ""
 
 msgid "Verbose Debug Logging"

@@ -37,9 +37,18 @@ function formatStateLabel(state) {
 	return labels[state] || state || '-';
 }
 
-function saveConfig(map) {
-	return dom.callClassMethod(map, 'save').then(function () {
-		return Common.commitAdblockUci();
+function handleSuspendResume() {
+	const status = document.getElementById('status');
+	const btn = document.getElementById('btn_suspend');
+	const curState = status ? (status.getAttribute('data-state') || '') : '';
+	if (uci.get('adblock', 'global', 'adb_enabled') !== '1' || ['disabled', 'stopped', 'processing'].includes(curState)) {
+		return Promise.resolve();
+	}
+	const action = (curState === 'paused') ? 'resume' : 'suspend';
+	if (btn) btn.disabled = true;
+	if (status) status._adbRuntime = null;
+	return L.resolveDefault(fs.exec_direct('/etc/init.d/adblock', [action]), '').finally(function () {
+		if (btn) btn.disabled = false;
 	});
 }
 
@@ -48,7 +57,7 @@ function handleQuickRefresh() {
 	const msgEl = document.getElementById('refresh_msg');
 	const domEl = document.getElementById('domains');
 	const status = document.getElementById('status');
-	const map = document.querySelector('.cbi-map');
+	const map = document.getElementById('adb-map-wrap') || document.querySelector('.cbi-map');
 	const prevDomains = domEl ? domEl.textContent.trim() : '0';
 
 	if (btn) {
@@ -57,8 +66,21 @@ function handleQuickRefresh() {
 	}
 	if (msgEl) msgEl.textContent = '';
 
-	return saveConfig(map)
+	return dom.callClassMethod(map, 'save')
 		.then(function () {
+			return ui.changes.init();
+		})
+		.then(function () {
+			const hasPending = ui.changes && ui.changes.changes && Object.keys(ui.changes.changes).length > 0;
+			if (hasPending) {
+				return ui.changes.apply(false).then(function () {
+					uci.unload('adblock');
+					return uci.load('adblock').catch(() => 0);
+				}).then(() => true);
+			}
+			return false;
+		})
+		.then(function (appliedViaProcd) {
 			if (uci.get('adblock', 'global', 'adb_enabled') !== '1') {
 				if (btn) {
 					btn.disabled = false;
@@ -76,7 +98,12 @@ function handleQuickRefresh() {
 			const stateEl = document.getElementById('state');
 			if (stateEl) stateEl.textContent = formatStateLabel('processing');
 
-			return fs.exec_direct('/etc/init.d/adblock', ['reload']).then(function () {
+			// If ui.changes.apply just triggered procd reload, no duplicate reload call needed; otherwise run reload directly
+			const triggerReload = appliedViaProcd
+				? Promise.resolve()
+				: fs.exec_direct('/etc/init.d/adblock', ['reload']);
+
+			return triggerReload.then(function () {
 				let tries = 0;
 				const timer = setInterval(function () {
 					tries++;
@@ -125,91 +152,6 @@ function handleQuickRefresh() {
 				msgEl.textContent = _('Refresh Error!');
 			}
 		});
-}
-
-function handleAction(ev) {
-	const status = document.getElementById('status');
-	const curState = status ? (status.getAttribute('data-state') || '') : '';
-	const map = document.querySelector('.cbi-map');
-
-	if (ev === 'restart' || ev === 'reload') {
-		const prevEnabled = uci.get('adblock', 'global', 'adb_enabled');
-		const prevRuleKey = JSON.stringify([
-			L.toArray(uci.get('adblock', 'global', 'adb_feed')),
-			uci.get('adblock', 'global', 'adb_block_cnshort')
-		]);
-
-		document.querySelectorAll('.cbi-page-actions button').forEach(function (btn) {
-			btn.disabled = true;
-			btn.blur();
-		});
-
-		return saveConfig(map)
-			.then(function () {
-				const nowEnabled = uci.get('adblock', 'global', 'adb_enabled') === '1';
-				const nowRuleKey = JSON.stringify([
-					L.toArray(uci.get('adblock', 'global', 'adb_feed')),
-					uci.get('adblock', 'global', 'adb_block_cnshort')
-				]);
-				syncAdvancedMode(uci.get('adblock', 'global', 'adb_advanced') === '1');
-
-				if (!nowEnabled) {
-					const wasRunning = (prevEnabled === '1') || ['enabled', 'paused', 'processing'].includes(curState);
-					const stopTask = wasRunning
-						? L.resolveDefault(fs.exec_direct('/etc/init.d/adblock', ['stop']), '')
-						: Promise.resolve();
-					return stopTask.finally(function () {
-						if (status) {
-							status._adbRuntime = null;
-							status.classList.remove('spinning');
-							status.setAttribute('data-state', 'disabled');
-						}
-						const stateEl = document.getElementById('state');
-						if (stateEl) stateEl.textContent = formatStateLabel('disabled');
-						const domEl = document.getElementById('domains');
-						if (domEl) domEl.textContent = '0';
-						document.querySelectorAll('.cbi-page-actions button').forEach(btn => btn.disabled = false);
-						if (!wasRunning) {
-							Common.notify(_('Settings saved (service is currently disabled).'), 'info');
-						}
-					});
-				}
-
-				const action = (ev === 'restart' && (prevEnabled !== '1' || prevRuleKey !== nowRuleKey)) ? 'reload' : ev;
-				if (status) {
-					status._adbRuntime = null;
-					status.setAttribute('data-state', 'processing');
-					status.classList.add('spinning');
-				}
-				const stateEl = document.getElementById('state');
-			if (stateEl) stateEl.textContent = formatStateLabel('processing');
-
-				return fs.exec_direct('/etc/init.d/adblock', [action]).finally(function () {
-					document.querySelectorAll('.cbi-page-actions button').forEach(btn => btn.disabled = false);
-				});
-			})
-			.catch(function () {
-				document.querySelectorAll('.cbi-page-actions button').forEach(btn => btn.disabled = false);
-			});
-	}
-
-	if (ev === 'stop' && ['disabled', 'stopped', ''].includes(curState) && uci.get('adblock', 'global', 'adb_enabled') !== '1') {
-		return Promise.resolve();
-	}
-	if (ev === 'stop') {
-		const btnSuspend = document.getElementById('btn_suspend');
-		if (btnSuspend) btnSuspend.textContent = _('Suspend');
-	} else if (curState === 'paused') {
-		ev = 'resume';
-	}
-	if (status) status._adbRuntime = null;
-	document.querySelectorAll('.cbi-page-actions button').forEach(function (btn) {
-		btn.disabled = true;
-		btn.blur();
-	});
-	return fs.exec_direct('/etc/init.d/adblock', [ev]).finally(function () {
-		document.querySelectorAll('.cbi-page-actions button').forEach(btn => btn.disabled = false);
-	});
 }
 
 function parsePairs(text) {
@@ -273,37 +215,21 @@ function shortenUrl(u) {
 
 return view.extend({
 	load: function () {
-		return Promise.all([
-			Common.loadCustomFeeds(),
-			uci.load('adblock').catch(() => 0)
-		]).then(function (res) {
-			const feeds = res[0] || {};
-			if (uci.sections('adblock').length) {
-				const legacyUrls = L.toArray(uci.get('adblock', 'global', 'adb_urls'));
-				const curFeed = L.toArray(uci.get('adblock', 'global', 'adb_feed'));
-				if (legacyUrls.length > 0) {
-					const nextFeed = curFeed.slice();
-					for (const name of Object.keys(feeds)) {
-						if (legacyUrls.includes(feeds[name]?.url) && !nextFeed.includes(name)) {
-							nextFeed.push(name);
-						}
-					}
-					if (nextFeed.length > 0) uci.set('adblock', 'global', 'adb_feed', nextFeed);
-					uci.unset('adblock', 'global', 'adb_urls');
-					return uci.save().then(() => Common.commitAdblockUci()).then(() => [feeds, 1]);
-				}
-			}
-			return res;
-		});
+		return uci.load('adblock');
 	},
 
-	render: function (result) {
-		if (!result[1] || !uci.sections('adblock').length) {
+	render: function () {
+		if (!uci.sections('adblock').length) {
 			Common.notify(_('No adblock config found!'), 'error');
 			return;
 		}
 
-		const feeds = L.isObject(result[0]) ? result[0] : {};
+		const feedSections = uci.sections('adblock', 'feed');
+		const feedNameMap = {};
+		feedSections.forEach(function (sec) {
+			feedNameMap[sec['.name']] = sec.name || sec['.name'];
+		});
+
 		let m, s, o;
 		m = new form.Map('adblock', _('Adblock'), _('Configuration of the adblock package to block ad/abuse domains by using DNS. For further information please check the %s.').format(`<a style="color:#37c;font-weight:bold;" href="https://github.com/openwrt/packages/blob/master/net/adblock/README.md" target="_blank" rel="noreferrer noopener">${_('online documentation')}</a>`));
 
@@ -316,11 +242,31 @@ return view.extend({
 			if (el) dom.content(el, nodes);
 		};
 
+		// Sync dashboard state immediately after native LuCI Save & Apply completes
+		if (!window._adbUciAppliedListener) {
+			window._adbUciAppliedListener = true;
+			document.addEventListener('uci-applied', function () {
+				uci.unload('adblock');
+				uci.load('adblock').then(function () {
+					syncAdvancedMode(uci.get('adblock', 'global', 'adb_advanced') === '1');
+					const status = document.getElementById('status');
+					if (status) status._adbRuntime = null;
+					if (uci.get('adblock', 'global', 'adb_enabled') !== '1') {
+						if (status) {
+							status.classList.remove('spinning');
+							status.setAttribute('data-state', 'disabled');
+						}
+						setText('state', formatStateLabel('disabled'));
+						setText('domains', '0');
+					}
+				}).catch(function () { });
+			});
+		}
+
 		let parseErrCount = 0;
 		poll.add(function () {
 			return L.resolveDefault(fs.read_direct('/var/run/adblock/adblock.runtime.json'), null).then(function (res) {
 				const status = document.getElementById('status');
-				const buttons = document.querySelectorAll('.cbi-page-actions button');
 				if (!res || !res.trim()) {
 					if (status && status._adbRuntime !== '__empty__') {
 						const cfgEnabled = uci.get('adblock', 'global', 'adb_enabled') === '1';
@@ -328,7 +274,6 @@ return view.extend({
 						status.setAttribute('data-state', cfgEnabled ? '' : 'disabled');
 						setText('state', cfgEnabled ? '-' : formatStateLabel('disabled'));
 						if (!cfgEnabled) setText('domains', '0');
-						buttons.forEach(btn => btn.disabled = false);
 						status._adbRuntime = '__empty__';
 					}
 					return;
@@ -348,7 +293,6 @@ return view.extend({
 					if (status) {
 						status.setAttribute('data-state', '');
 						setText('state', '-');
-						buttons.forEach(btn => btn.disabled = false);
 						status.classList.remove('spinning');
 					}
 					return;
@@ -359,14 +303,16 @@ return view.extend({
 					status.setAttribute('data-state', state === 'stopped' ? 'disabled' : state);
 					setText('state', formatStateLabel(state));
 					setText('versions', `${info.frontend_ver || '-'} / ${info.backend_ver || '-'}`);
+					const btnSuspend = document.getElementById('btn_suspend');
 					if (state === 'processing') {
-						buttons.forEach(btn => { btn.disabled = true; btn.blur(); });
 						status.classList.add('spinning');
+						if (btnSuspend) btnSuspend.disabled = true;
 					} else {
 						status.classList.remove('spinning');
-						const btnSuspend = document.getElementById('btn_suspend');
-						if (btnSuspend) btnSuspend.textContent = (state === 'paused') ? _('Resume') : _('Suspend');
-						buttons.forEach(btn => btn.disabled = false);
+						if (btnSuspend) {
+							btnSuspend.textContent = (state === 'paused') ? _('Resume') : _('Suspend');
+							btnSuspend.disabled = !['enabled', 'paused'].includes(state);
+						}
 					}
 				}
 				if (info) {
@@ -378,7 +324,7 @@ return view.extend({
 					setText('backup', info.backup_cnt);
 					setText('last', pickValue(runPairs, 'date / time'));
 					setText('last_sub', [pickValue(runPairs, 'mode'), pickValue(runPairs, 'duration'), pickValue(runPairs, 'memory')].filter(v => v !== '-').join(', '));
-					setNodes('feeds', activeFeeds.length ? activeFeeds.map(f => E('span', { 'class': 'adb-chip adb-chip-feed' }, [f])) : ['-']);
+					setNodes('feeds', activeFeeds.length ? activeFeeds.map(f => E('span', { 'class': 'adb-chip adb-chip-feed' }, [feedNameMap[f] || f])) : ['-']);
 					setNodes('flags', flagChips(info.run_flags));
 					setNodes('backend', stackNodes(parsePairs(info.dns_backend), false));
 					setNodes('ifaces', stackNodes(parsePairs(info.run_ifaces), false));
@@ -448,7 +394,16 @@ return view.extend({
 				style,
 				E('div', { 'class': 'adb-grid' }, [
 					E('div', { 'class': 'adb-card' }, [
-						E('div', { 'class': 'adb-label' }, [_('Status')]),
+						E('div', { 'class': 'adb-label' }, [
+							E('span', {}, [_('Status')]),
+							E('button', {
+								'type': 'button',
+								'class': 'btn cbi-button cbi-button-apply adb-mini-btn adb-adv-only',
+								'id': 'btn_suspend',
+								'disabled': initEnabled ? null : 'disabled',
+								'click': handleSuspendResume
+							}, [_('Suspend')])
+						]),
 						E('div', {
 							'class': initEnabled ? 'adb-state spinning' : 'adb-state',
 							'id': 'status',
@@ -566,21 +521,16 @@ return view.extend({
 		o.rmempty = true;
 
 		const feedLink = `<a style="color:#37c;font-weight:bold;" href="${L.url('admin/services/adblock/feeds')}">${_('Custom Feed Editor')}</a>`;
-		const feedNames = Object.keys(feeds);
-		if (feedNames.length > 0) {
-			o = s.taboption('general', form.MultiValue, 'adb_feed', _('Blocklist Sources'), _('Select active rule sources configured in %s (formats are recognized and deduplicated automatically).').format(feedLink));
-			for (const name of feedNames) {
-				const url = String(feeds[name]?.url ?? '').trim();
-				if (!url) continue;
-				o.value(name, `${name} (${shortenUrl(url)})`);
-			}
-			o.optional = true;
-			o.rmempty = true;
-		} else {
-			o = s.taboption('general', form.DummyValue, '_empty_feeds', _('Blocklist Sources'));
-			o.rawhtml = true;
-			o.default = _('No rule sources configured yet. Please add rule URLs in %s first.').format(feedLink);
-		}
+		o = s.taboption('general', form.MultiValue, 'adb_feed', _('Blocklist Sources'), _('Select active rule sources configured in %s (formats are recognized and deduplicated automatically).').format(feedLink));
+		o.widget = 'checkbox';
+		feedSections.forEach(function (sec) {
+			const id = sec['.name'];
+			const label = sec.name || id;
+			const url = String(sec.url || '').trim();
+			if (url) o.value(id, `${label} (${shortenUrl(url)})`);
+		});
+		o.optional = true;
+		o.rmempty = true;
 
 		o = s.taboption('general', form.Flag, 'adb_advanced', _('Show Advanced Settings'), _('Show advanced options such as DNS backend, startup trigger, download parameters, firewall policies and DNS report.'));
 		o.default = '0';
@@ -885,7 +835,7 @@ return view.extend({
 		o.optional = true;
 		o.rmempty = true;
 		o.validate = function (section_id, value) {
-			return (!value || /^[a-zA-Z0-9 \t.:/()[\]!&|<>=+*%\-]+$/.test(value))
+			return (!value || /^[a-zA-Z0-9 \t.:/()[\]!&|<>=+*%\\-]+$/.test(value))
 				? true
 				: _('Invalid characters in the tcpdump filter expression!');
 		};
@@ -914,36 +864,6 @@ return view.extend({
 		o.placeholder = 'adb_notify';
 		o.rmempty = true;
 
-		/*
-			action buttons
-		*/
-		s = m.section(form.NamedSection, 'global');
-		s.render = function () {
-			return E('div', { 'class': 'cbi-page-actions' }, [
-				E('button', {
-					'class': 'btn cbi-button cbi-button-negative important',
-					'style': 'float:none;margin-right:.4em;',
-					'click': () => handleAction('stop')
-				}, [_('Stop')]),
-				E('button', {
-					'class': 'btn cbi-button cbi-button-apply important adb-adv-only',
-					'style': 'float:none;margin-right:.4em;',
-					'id': 'btn_suspend',
-					'click': () => handleAction('suspend')
-				}, [_('Suspend')]),
-				E('button', {
-					'class': 'btn cbi-button cbi-button-action important adb-adv-only',
-					'style': 'float:none;margin-right:.4em;',
-					'click': () => handleAction('reload')
-				}, [_('Save & Reload')]),
-				E('button', {
-					'class': 'btn cbi-button cbi-button-positive important',
-					'style': 'float:none',
-					'click': () => handleAction('restart')
-				}, [_('Save & Restart')])
-			]);
-		};
-
 		return m.render().then(function (mapEl) {
 			mapEl.id = 'adb-map-wrap';
 			const isAdv = uci.get('adblock', 'global', 'adb_advanced') === '1';
@@ -956,8 +876,5 @@ return view.extend({
 			}
 			return mapEl;
 		});
-	},
-	handleSaveApply: null,
-	handleSave: null,
-	handleReset: null
+	}
 });

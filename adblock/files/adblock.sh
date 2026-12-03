@@ -65,7 +65,6 @@ adb_cron_mode="1"
 adb_time_update="6"
 adb_mailservice="/etc/adblock/adblock.mail"
 adb_dnsfile="adb_list.overall"
-adb_customfeedfile="/etc/adblock/adblock.custom.feeds"
 adb_errorlog="/dev/null"
 adb_fetchcmd=""
 adb_fetchinsecure=""
@@ -203,17 +202,45 @@ f_load() {
 	fi
 }
 
+# detect if installed tcpdump is the minimal build without Linux SLL/SLL2 ('-i any') decoder
+#
+f_is_tcpdump_mini() {
+	case "${adb_packages}" in *"\"tcpdump-mini\""*) return 0 ;; esac
+	if [ -r "/lib/apk/db/installed" ] && "${adb_grepcmd}" -q "^P:tcpdump-mini$" /lib/apk/db/installed 2>/dev/null; then
+		return 0
+	fi
+	if [ -r "/usr/lib/opkg/status" ] && "${adb_awkcmd}" '/^Package: tcpdump-mini$/{f=1;next} f&&/^Status:.*installed/{ok=1;exit} f&&/^$/{f=0} END{exit !ok}' /usr/lib/opkg/status 2>/dev/null; then
+		return 0
+	fi
+	return 1
+}
+
 # run the tcpdump capture for reporting
 #
 f_dump() {
-	local port filter cfg
+	local port filter cfg imm_flag="" netdev
 
 	[ "${adb_report}" != "1" ] || [ ! -x "${adb_dumpcmd}" ] && return 0
 
-	[ ! -d "${adb_reportdir}" ] && [ -d "${adb_reportdir%/*}" ] && mkdir "${adb_reportdir}"
-	if [ -z "${adb_repiface}" ]; then
+	mkdir -p "${adb_reportdir}" 2>/dev/null
+	if [ -z "${adb_repiface}" ] || { [ "${adb_repiface}" = "any" ] && f_is_tcpdump_mini; }; then
+		adb_repiface=""
 		network_get_device adb_repiface "lan"
 		[ -z "${adb_repiface}" ] && network_get_physdev adb_repiface "lan"
+		[ -z "${adb_repiface}" ] && adb_repiface="$(uci -q get network.lan.device)"
+		[ -z "${adb_repiface}" ] && [ -d "/sys/class/net/br-lan" ] && adb_repiface="br-lan"
+		if [ -z "${adb_repiface}" ]; then
+			for netdev in /sys/class/net/*; do
+				netdev="${netdev##*/}"
+				case "${netdev}" in
+				lo | tun* | tap* | wg* | sit* | ip6* | gre* | veth* | docker* | ifb* | teql* | erspan*) continue ;;
+				esac
+				if [ -d "/sys/class/net/${netdev}" ]; then
+					adb_repiface="${netdev}"
+					break
+				fi
+			done
+		fi
 		adb_repiface="${adb_repiface:-"any"}"
 		uci_set adblock global adb_repiface "${adb_repiface}"
 		f_uci "adblock"
@@ -222,17 +249,20 @@ f_dump() {
 		[ -n "${filter}" ] && filter="${filter} or "
 		filter="${filter}(udp port ${port}) or (tcp port ${port})"
 	done
-	filter="(${filter}) and greater 28"
-	[ -n "${adb_repfilter}" ] && filter="${filter} and (${adb_repfilter})"
+	[ -n "${adb_repfilter}" ] && filter="(${filter}) and (${adb_repfilter})"
+
+	if "${adb_dumpcmd}" --help 2>&1 | "${adb_grepcmd}" -q -- "--immediate-mode"; then
+		imm_flag="--immediate-mode"
+	fi
 
 	if [ -d "${adb_reportdir}" ]; then
 		cfg="${adb_repiface}|${adb_repport}|${adb_repfilter}|${adb_repchunksize}|${adb_repchunkcnt}"
 		if [ "$("${adb_catcmd}" "${adb_reportdir}/adb_report.cfg" 2>/dev/null)" != "${cfg}" ]; then
-			"${adb_rmcmd}" -f "${adb_reportdir}"/adb_report.pcap*
+			"${adb_rmcmd}" -f "${adb_reportdir}"/adb_report.pcap* "${adb_reportdir}/adb_report.jsn"
 			printf '%s\n' "${cfg}" >"${adb_reportdir}/adb_report.cfg"
 		fi
 		f_log "info" "tcpdump capture starting for interface: ${adb_repiface}, port: ${adb_repport}, filter: ${adb_repfilter:-"-"}, dir: ${adb_reportdir}"
-		exec "${adb_dumpcmd}" --immediate-mode -nn -p -s0 -i "${adb_repiface}" "${filter}" \
+		exec "${adb_dumpcmd}" ${imm_flag} -U -nn -p -s0 -i "${adb_repiface}" "${filter}" \
 			-C "${adb_repchunksize}" -W "${adb_repchunkcnt}" \
 			-w "${adb_reportdir}/adb_report.pcap"
 	else
@@ -257,46 +287,38 @@ f_env() {
 	f_extconf
 	f_temp
 	f_nftadd
-	json_init
-	if [ -s "${adb_customfeedfile}" ] && json_load_file "${adb_customfeedfile}" >/dev/null 2>&1; then
-		f_log "info" "adblock custom feed file loaded successfully"
-	else
-		json_load "{}" >/dev/null 2>&1
-		f_log "info" "custom feed file is empty, continuing with local lists only"
-	fi
 }
 
-# load adblock config
+# load adblock config (global options + UCI feed sections)
 #
 f_conf() {
 	config_cb() {
-		option_cb() {
-			local option="${1}" value="${2}"
-
-			case "${option}" in
-			*[!a-zA-Z0-9_]*) ;;
-
-			*)
-				[ -n "${value}" ] && eval "${option}=\"\${value}\""
-				;;
-			esac
-		}
-		list_cb() {
-			local append option="${1}" value="${2}"
-
-			case "${option}" in
-			*[!a-zA-Z0-9_]*) ;;
-
-			*)
-				eval "append=\"\${${option}}\""
-				if [ -n "${append}" ]; then
-					eval "${option}=\"\${append} \${value}\""
-				else
-					eval "${option}=\"\${value}\""
-				fi
-				;;
-			esac
-		}
+		if [ "${1}" = "adblock" ] && [ "${2}" = "global" ]; then
+			option_cb() {
+				local option="${1}" value="${2}"
+				case "${option}" in
+				*[!a-zA-Z0-9_]*) ;;
+				*) [ -n "${value}" ] && eval "${option}=\"\${value}\"" ;;
+				esac
+			}
+			list_cb() {
+				local append option="${1}" value="${2}"
+				case "${option}" in
+				*[!a-zA-Z0-9_]*) ;;
+				*)
+					eval "append=\"\${${option}}\""
+					if [ -n "${append}" ]; then
+						eval "${option}=\"\${append} \${value}\""
+					else
+						eval "${option}=\"\${value}\""
+					fi
+					;;
+				esac
+			}
+		else
+			option_cb() { return 0; }
+			list_cb() { return 0; }
+		fi
 	}
 	config_load adblock
 }
@@ -1482,6 +1504,8 @@ f_feedrm() {
 	adb_feed="${adb_feed// ${1} / }"
 	adb_feed="${adb_feed# }"
 	adb_feed="${adb_feed% }"
+	uci -q del_list adblock.global.adb_feed="${1}"
+	f_uci "adblock"
 }
 
 # extract and validate the host part of an url
@@ -2075,7 +2099,7 @@ f_jsnup() {
 
 	# check for custom feed and nft rules
 	#
-	[ -s "${adb_customfeedfile}" ] && custom_feed="1"
+	[ -n "${adb_feed}" ] && custom_feed="1"
 	if [ "${adb_nftforce}" = "1" ] && [ -n "${adb_nftdevforce}" ] && [ -n "${adb_nftportforce}" ]; then
 		nft_force="1"
 	fi
@@ -2288,16 +2312,15 @@ f_main() {
 		;;
 	esac
 
-	# loop through selected custom feeds and process them with automatic rule format recognition
+	# loop through selected UCI feed sections and process them with automatic rule format recognition
 	#
 	for src_name in ${adb_feed}; do
-		if ! json_select "${src_name}" >/dev/null 2>&1; then
+		src_url=""
+		config_get src_url "${src_name}" "url"
+		if [ -z "${src_url}" ]; then
 			f_feedrm "${src_name}"
 			continue
 		fi
-
-		json_get_var src_url "url" >/dev/null 2>&1
-		json_select ..
 		src_rset="auto"
 		src_cat=""
 		src_tmpload="${adb_tmpload}.${src_name}.load"
@@ -2397,8 +2420,9 @@ f_geo() {
 f_report() {
 	local report_raw report_txt content status total start end start_date start_time end_date end_time blocked percent top_list top array item index value key key_list
 	local domain rc map_seen ip request requests iface_v4 iface_v6 ip_v4 ip_v6 map_jsn cnt report_srt report_jsn top_tmpclients top_tmpdomains top_tmpblocked
-	local file jsn eflag resolve="-nn" action="${1}" top_count="${2:-"10"}" res_count="${3:-"50"}" search="${4:-"+"}"
+	local file jsn eflag imm_flag="" need_build="0" fsize resolve="-nn" action="${1}" top_count="${2:-"10"}" res_count="${3:-"50"}" search="${4:-"+"}"
 
+	mkdir -p "${adb_reportdir}" 2>/dev/null
 	report_raw="${adb_reportdir}/adb_report.raw"
 	report_srt="${adb_reportdir}/adb_report.srt"
 	report_jsn="${adb_reportdir}/adb_report.jsn"
@@ -2408,93 +2432,102 @@ f_report() {
 	top_tmpblocked="${adb_reportdir}/top_blocked.tmp"
 	map_jsn="${adb_reportdir}/adb_map.jsn"
 
-	# build report
-	#
 	if [ "${action}" != "json" ]; then
-		: >"${report_srt}" >"${report_txt}" >"${report_jsn}" >"${map_jsn}"
+		need_build="1"
+	else
+		for file in "${adb_reportdir}/adb_report.pcap"*; do
+			[ -f "${file}" ] || continue
+			fsize="$(wc -c <"${file}" 2>/dev/null)"
+			if [ "${fsize:-0}" -gt 24 ] && { [ ! -s "${report_jsn}" ] || [ "${file}" -nt "${report_jsn}" ]; }; then
+				need_build="1"
+				break
+			fi
+		done
+	fi
+
+	# build report from captured pcap chunks
+	#
+	if [ "${need_build}" = "1" ] && [ -x "${adb_dumpcmd}" ]; then
+		: >"${report_srt}" >"${report_txt}" >"${report_jsn}"
+		[ "${action}" != "json" ] && : >"${map_jsn}"
 		: >"${top_tmpclients}" >"${top_tmpdomains}" >"${top_tmpblocked}"
 		[ "${adb_represolve}" = "1" ] && resolve=""
 		[ "${adb_repiface}" != "any" ] && eflag="-e"
+		if "${adb_dumpcmd}" --help 2>&1 | "${adb_grepcmd}" -q -- "--immediate-mode"; then
+			imm_flag="--immediate-mode"
+		fi
 		[ "${action}" = "gen" ] && printf '%s\n' "0" >"${adb_rundir}/adblock.report"
 		cnt="1"
 		for file in "${adb_reportdir}/adb_report.pcap"*; do
 			[ -s "${file}" ] || continue
+			fsize="$(wc -c <"${file}" 2>/dev/null)"
+			[ "${fsize:-0}" -le 24 ] && continue
 			(
-				"${adb_dumpcmd}" ${resolve} ${eflag} --immediate-mode -tttt -T domain -r "${file}" 2>/dev/null |
+				"${adb_dumpcmd}" ${resolve} ${eflag} ${imm_flag} -tttt -T domain -r "${file}" 2>/dev/null |
 					"${adb_awkcmd}" -v repiface="${adb_repiface}" '
-					BEGIN {
-						pending = 0
-					}
-					# ignore Reverse DNS
 					/\.in-addr\.arpa/ || /\.ip6\.arpa/ { next }
-					# domain request parser (with optional EDNS marker support)
-					/\+[[:space:]]+(\[[0-9a-z]*\][[:space:]]+)?(A\?|AAAA\?)/ {
-						# drop unresolved previous query
-						if (pending)
-							pending = 0
-						date = $1
-						split($2, t, ":")
-						time = t[1] ":" t[2] ":" substr(t[3],1,2)
-						# client/interface detection
+					{
+						sep = 0
 						vlan = ""
 						for (i = 3; i < NF; i++) {
 							if ($i == "vlan") {
 								vlan = $(i+1)
 								sub(/,$/, "", vlan)
 							}
-							if ($i == ">" && $(i+1) ~ /:$/) break
+							if ($i == ">" && $(i+1) ~ /:$/) sep = i
 						}
-						client = $(i-1)
-						if (repiface == "any") {
-							interface = ($3 ~ /^IP6?$/) ? "any" : $3
-						} else {
-							interface = (vlan != "") ? repiface "." vlan : repiface
+						if (sep == 0 || (sep + 2) > NF) next
+
+						src_ep = $(sep - 1)
+						dst_ep = $(sep + 1)
+						sub(/:$/, "", dst_ep)
+						tx_tok = $(sep + 2)
+						txid = tx_tok
+						gsub(/[^0-9]/, "", txid)
+						if (txid == "") next
+
+						if (index(tx_tok, "+") > 0 && $0 ~ /[[:space:]](A|AAAA|HTTPS)\?[[:space:]]/) {
+							domain = $(NF - 1)
+							sub(/[,\.]+$/, "", domain)
+							if (domain == "" || domain ~ /\.lan$/ || domain !~ /\./ || domain ~ /[\/:]/) next
+							qtype = $(NF - 2)
+							sub(/\?$/, "", qtype)
+							client = src_ep
+							sub(/\.[0-9]+$/, "", client)
+							if (repiface == "any") {
+								iface = ($3 ~ /^IP6?$/) ? "any" : $3
+								sub(/,$/, "", iface)
+							} else {
+								iface = (vlan != "") ? repiface "." vlan : repiface
+							}
+							split($2, t, ":")
+							qkey = src_ep "#" txid
+							q_date[qkey] = $1
+							q_time[qkey] = t[1] ":" t[2] ":" substr(t[3], 1, 2)
+							q_client[qkey] = client
+							q_iface[qkey] = iface
+							q_type[qkey] = qtype
+							q_dom[qkey] = domain
+							next
 						}
-						sub(/\.[0-9]+$/, "", client)
-						domain = $(NF-1)
-						sub(/[,\.]+$/, "", domain)
-						if (domain ~ /\.lan$/) next
-						if (domain !~ /\./) next
-						if (domain ~ /[\/:]/) next
-						qtype = $(NF-2)
-						sub(/\?$/, "", qtype)
-						last_date = date
-						last_time = time
-						last_client = client
-						last_interface = interface
-						last_domain = domain
-						last_qtype  = qtype
-						pending  = 1
-						next
-					}
-					# ok answer
-					/ (A|AAAA|CNAME) / && !/NXDomain/ && !/ServFail/ {
-						if (pending) {
-							printf "%s\t%s\t%s\t%s\t%s\t%s\tOK\n",
-							last_date, last_time, last_client, last_interface, last_qtype, last_domain
-							pending = 0
+
+						rkey = dst_ep "#" txid
+						if (!(rkey in q_dom)) next
+						ans = ""
+						if ($0 ~ /[[:space:]](NXDomain|Refused)/ || $0 ~ /[[:space:]](A[[:space:]]+0\.0\.0\.0|AAAA[[:space:]]+::)([,[:space:]]|$)/) {
+							ans = "NX"
+						} else if ($0 ~ /[[:space:]]ServFail/) {
+							ans = "SF"
+						} else if ($0 ~ /[[:space:]](A|AAAA|CNAME|HTTPS)[[:space:]]/ || $0 ~ /[[:space:]][0-9]+\/[0-9]+\/[0-9]+[[:space:]]/) {
+							ans = "OK"
 						}
-						next
-					}
-					# nxdomain answer
-					/ NXDomain/ {
-						if (pending) {
-							printf "%s\t%s\t%s\t%s\t%s\t%s\tNX\n",
-							last_date, last_time, last_client, last_interface, last_qtype, last_domain
-							pending = 0
+						if (ans != "") {
+							printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+								q_date[rkey], q_time[rkey], q_client[rkey], q_iface[rkey], q_type[rkey], q_dom[rkey], ans
+							delete q_date[rkey]; delete q_time[rkey]; delete q_client[rkey]
+							delete q_iface[rkey]; delete q_type[rkey]; delete q_dom[rkey]
 						}
-						next
-					}
-					# servfail answer
-					/ ServFail/ {
-						if (pending) {
-							printf "%s\t%s\t%s\t%s\t%s\t%s\tSF\n",
-							last_date, last_time, last_client, last_interface, last_qtype, last_domain
-							pending = 0
-						}
-						next
-					}
-				' >"${report_raw}.${cnt}"
+					}' >"${report_raw}.${cnt}"
 			) &
 			[ "${cnt}" -ge "${adb_cores}" ] && wait -n
 			cnt="$((cnt + 1))"
@@ -2506,9 +2539,8 @@ f_report() {
 			"${adb_rmcmd}" -f "${report_raw}".*
 			break
 		done
+		"${adb_rmcmd}" -f "${report_raw}".*
 
-		# build json
-		#
 		if [ -s "${report_srt}" ]; then
 			start="$("${adb_awkcmd}" 'END{printf "%s_%s",$1,$2}' "${report_srt}")"
 			end="$("${adb_awkcmd}" 'NR==1{printf "%s_%s",$1,$2}' "${report_srt}")"
@@ -2526,151 +2558,73 @@ f_report() {
 				printf '\t%s\n' "\"percent\": \"${percent}\", "
 			} >"${report_jsn}"
 
-			# build top list counters
-			#
 			"${adb_awkcmd}" '
 				{
-					if (NF < 7) {
-						next
-					}
+					if (NF < 7) next
 					client = $3
 					domain = $6
 					rc = $7
-
-					if (domain == "" || domain == "-") {
-						next
-					}
-
+					if (domain == "" || domain == "-") next
 					sub(/[\.]+$/, "", domain)
 					domain = tolower(domain)
-
 					clients[client]++
-					if (rc == "OK") {
-						ok_domain[domain]++
-					}
-					else if (rc == "NX") {
-						nx_domain[domain]++
-					}
+					if (rc == "OK") ok_domain[domain]++
+					else if (rc == "NX") nx_domain[domain]++
 					all_domain[domain]++
 				}
 			END {
-				for (c in clients) {
-					printf "%d %s\n", clients[c], c > "'"${top_tmpclients}"'"
-				}
+				for (c in clients) printf "%d %s\n", clients[c], c > "'"${top_tmpclients}"'"
 				for (d in all_domain) {
-					if (d in ok_domain) {
-						printf "%d %s\n", ok_domain[d], d > "'"${top_tmpdomains}"'"
-					}
-					if (d in nx_domain) {
-						printf "%d %s\n", nx_domain[d], d > "'"${top_tmpblocked}"'"
-					}
+					if (d in ok_domain) printf "%d %s\n", ok_domain[d], d > "'"${top_tmpdomains}"'"
+					if (d in nx_domain) printf "%d %s\n", nx_domain[d], d > "'"${top_tmpblocked}"'"
 				}
-			}
-			' "${report_srt}"
+			}' "${report_srt}"
 
-			# build json top lists
-			#
 			top_list="top_clients top_domains top_blocked"
 			for top in ${top_list}; do
 				printf '\t"%s": [ ' "${top}" >>"${report_jsn}"
 				case "${top}" in
-				top_clients)
-					"${adb_sortcmd}" ${adb_srtopts} -nr "${top_tmpclients}" |
-						"${adb_awkcmd}" -v top_count="${top_count}" '
-							function jclean(s){gsub(/[[:cntrl:]"\\]/,"",s);return s}
-							BEGIN { ORS=""; OFS="" }
-							NR==1 {
-								printf "\n\t\t{\n\t\t\t\"count\": \"%s\",\n\t\t\t\"address\": \"%s\"\n\t\t}", $1, jclean($2)
-							}
-							NR>1 && NR<=top_count {
-								printf ",\n\t\t{\n\t\t\t\"count\": \"%s\",\n\t\t\t\"address\": \"%s\"\n\t\t}", $1, jclean($2)
-							}
-						' >>"${report_jsn}"
-					;;
-				top_domains)
-					"${adb_sortcmd}" ${adb_srtopts} -nr "${top_tmpdomains}" |
-						"${adb_awkcmd}" -v top_count="${top_count}" '
-							function jclean(s){gsub(/[[:cntrl:]"\\]/,"",s);return s}
-							BEGIN { ORS=""; OFS="" }
-							NR==1 {
-								printf "\n\t\t{\n\t\t\t\"count\": \"%s\",\n\t\t\t\"address\": \"%s\"\n\t\t}", $1, jclean($2)
-							}
-							NR>1 && NR<=top_count {
-								printf ",\n\t\t{\n\t\t\t\"count\": \"%s\",\n\t\t\t\"address\": \"%s\"\n\t\t}", $1, jclean($2)
-							}
-						' >>"${report_jsn}"
-					;;
-				top_blocked)
-					"${adb_sortcmd}" ${adb_srtopts} -nr "${top_tmpblocked}" |
-						"${adb_awkcmd}" -v top_count="${top_count}" '
-							function jclean(s){gsub(/[[:cntrl:]"\\]/,"",s);return s}
-							BEGIN { ORS=""; OFS="" }
-							NR==1 {
-								printf "\n\t\t{\n\t\t\t\"count\": \"%s\",\n\t\t\t\"address\": \"%s\"\n\t\t}", $1, jclean($2)
-							}
-							NR>1 && NR<=top_count {
-								printf ",\n\t\t{\n\t\t\t\"count\": \"%s\",\n\t\t\t\"address\": \"%s\"\n\t\t}", $1, jclean($2)
-							}
-						' >>"${report_jsn}"
-					;;
+				top_clients) file="${top_tmpclients}" ;;
+				top_domains) file="${top_tmpdomains}" ;;
+				top_blocked) file="${top_tmpblocked}" ;;
 				esac
+				if [ -s "${file}" ]; then
+					"${adb_sortcmd}" ${adb_srtopts} -nr "${file}" |
+						"${adb_awkcmd}" -v top_count="${top_count}" '
+							function jclean(s){gsub(/[[:cntrl:]"\\]/,"",s);return s}
+							BEGIN { ORS=""; OFS="" }
+							NR==1 { printf "\n\t\t{\n\t\t\t\"count\": \"%s\",\n\t\t\t\"address\": \"%s\"\n\t\t}", $1, jclean($2) }
+							NR>1 && NR<=top_count { printf ",\n\t\t{\n\t\t\t\"count\": \"%s\",\n\t\t\t\"address\": \"%s\"\n\t\t}", $1, jclean($2) }
+						' >>"${report_jsn}"
+				fi
 				printf '\n\t],\n' >>"${report_jsn}"
 			done
 			"${adb_rmcmd}" -f "${top_tmpclients}" "${top_tmpdomains}" "${top_tmpblocked}"
 
-			# build json request list
-			#
 			search="${search//[!a-zA-Z0-9._:-]/}"
-			case "${res_count}" in
-			'' | *[!0-9]*)
-				res_count="50"
-				;;
-			esac
+			case "${res_count}" in '' | *[!0-9]*) res_count="50" ;; esac
 			"${adb_awkcmd}" -v search="${search}" -v res_count="${res_count}" '
-				BEGIN {
-					i = 0
-					printf "\t\"requests\": [\n"
-				}
+				BEGIN { i = 0; printf "\t\"requests\": [\n" }
 				function jclean(s){gsub(/[[:cntrl:]"\\]/,"",s);return s}
-
-				# only match if search is empty or non-empty and NF == 7
 				((search == "" || index($0, search)) && NF == 7) {
 					i++
-					if (res_count > 0 && i > res_count) {
-						next
-					}
-					if (i > 1) {
-						printf ",\n"
-					}
-
-					printf "\n\t\t{\n"
-					printf "\t\t\t\"date\": \"%s\",\n", $1
-					printf "\t\t\t\"time\": \"%s\",\n", $2
-					printf "\t\t\t\"client\": \"%s\",\n", jclean($3)
-					printf "\t\t\t\"iface\": \"%s\",\n", jclean($4)
-					printf "\t\t\t\"type\": \"%s\",\n", $5
-					printf "\t\t\t\"domain\": \"%s\",\n", jclean($6)
-					printf "\t\t\t\"rc\": \"%s\"\n", $7
-					printf "\t\t}"
+					if (res_count > 0 && i > res_count) next
+					if (i > 1) printf ",\n"
+					printf "\n\t\t{\n\t\t\t\"date\": \"%s\",\n\t\t\t\"time\": \"%s\",\n\t\t\t\"client\": \"%s\",\n\t\t\t\"iface\": \"%s\",\n\t\t\t\"type\": \"%s\",\n\t\t\t\"domain\": \"%s\",\n\t\t\t\"rc\": \"%s\"\n\t\t}", $1, $2, jclean($3), jclean($4), $5, jclean($6), $7
 				}
-				END {
-					printf "\n\t]\n}\n"
-			}' "${report_srt}" >>"${report_jsn}"
+				END { printf "\n\t]\n}\n" }
+			' "${report_srt}" >>"${report_jsn}"
 			"${adb_rmcmd}" -f "${report_srt}"
 		fi
 
-		# retrieve/prepare map data
-		#
-		if [ "${adb_map}" = "1" ] && [ -s "${report_jsn}" ]; then
+		if [ "${action}" != "json" ] && [ "${adb_map}" = "1" ] && [ -s "${report_jsn}" ]; then
 			cnt="1"
 			network_find_wan iface_v4 && network_get_ipaddr ip_v4 "${iface_v4}"
 			network_find_wan6 iface_v6 && network_get_ipaddr6 ip_v6 "${iface_v6}"
 			f_fetch
 			printf '%s' ",[{}" >"${map_jsn}"
 			for ip in ${ip_v4} ${ip_v6}; do
-				(
-					f_geo "homeIP" "${ip}" >"${map_jsn}.${cnt}"
-				) &
+				( f_geo "homeIP" "${ip}" >"${map_jsn}.${cnt}" ) &
 				[ "${cnt}" -ge "${adb_cores}" ] && wait -n
 				cnt="$((cnt + 1))"
 			done
@@ -2688,12 +2642,9 @@ f_report() {
 						if [ "${rc}" = "NX" ]; then
 							case " ${map_seen} " in
 							*" ${domain} "*) ;;
-
 							*)
 								map_seen="${map_seen} ${domain} "
-								(
-									f_geo "${domain}" "${domain}" >"${map_jsn}.${cnt}"
-								) &
+								( f_geo "${domain}" "${domain}" >"${map_jsn}.${cnt}" ) &
 								[ "${cnt}" -ge "${adb_cores}" ] && wait -n
 								cnt="$((cnt + 1))"
 								[ "${cnt}" -ge "45" ] && break
@@ -2714,8 +2665,6 @@ f_report() {
 		fi
 	fi
 
-	# output preparation
-	#
 	if [ -s "${report_jsn}" ] && { [ "${action}" = "cli" ] || [ "${action}" = "mail" ]; }; then
 		printf '%s\n%s\n%s\n' ":::" "::: Adblock DNS Report" ":::" >>"${report_txt}"
 		json_init
@@ -2724,27 +2673,13 @@ f_report() {
 		for key in ${key_list}; do
 			json_get_var value "${key}"
 			case "${key}" in
-			"start_date")
-				start_date="${value}"
-				;;
-			"start_time")
-				start_time="${value}"
-				;;
-			"end_date")
-				end_date="${value}"
-				;;
-			"end_time")
-				end_time="${value}"
-				;;
-			"total")
-				total="${value}"
-				;;
-			"blocked")
-				blocked="${value}"
-				;;
-			"percent")
-				percent="${value}"
-				;;
+			"start_date") start_date="${value}" ;;
+			"start_time") start_time="${value}" ;;
+			"end_date") end_date="${value}" ;;
+			"end_time") end_time="${value}" ;;
+			"total") total="${value}" ;;
+			"blocked") blocked="${value}" ;;
+			"percent") percent="${value}" ;;
 			esac
 		done
 		printf '  + %s\n  + %s\n' "Start    ::: ${start_date}, ${start_time}" "End      ::: ${end_date}, ${end_time}" >>"${report_txt}"
@@ -2752,21 +2687,14 @@ f_report() {
 		top_list="top_clients top_domains top_blocked requests"
 		for top in ${top_list}; do
 			case "${top}" in
-			"top_clients")
-				item="::: Top Clients"
-				;;
-			"top_domains")
-				item="::: Top Domains"
-				;;
-			"top_blocked")
-				item="::: Top Blocked Domains"
-				;;
+			"top_clients") item="::: Top Clients" ;;
+			"top_domains") item="::: Top Domains" ;;
+			"top_blocked") item="::: Top Blocked Domains" ;;
 			esac
 			if json_get_type status "${top}" && [ "${top}" != "requests" ] && [ "${status}" = "array" ]; then
 				printf '%s\n%s\n%s\n' ":::" "${item}" ":::" >>"${report_txt}"
 				json_select "${top}"
 				index="1"
-				item=""
 				while json_get_type status "${index}" && [ "${status}" = "object" ]; do
 					json_get_values item "${index}"
 					printf '  + %-9s::: %s\n' ${item} >>"${report_txt}"
@@ -2789,17 +2717,15 @@ f_report() {
 		"${adb_rmcmd}" -f "${report_txt}"
 	fi
 
-	# report output
-	#
 	case "${action}" in
 	"cli")
 		printf '%s\n' "${content}"
 		;;
 	"json")
-		if [ "${adb_map}" = "1" ] && [ -s "${map_jsn}" ]; then
-			jsn="$("${adb_catcmd}" ${report_jsn} ${map_jsn} 2>>"${adb_errorlog}")"
+		if [ "${adb_map}" = "1" ] && [ -s "${map_jsn}" ] && [ -s "${report_jsn}" ]; then
+			jsn="$("${adb_catcmd}" "${report_jsn}" "${map_jsn}" 2>>"${adb_errorlog}")"
 			[ -n "${jsn}" ] && printf '[%s]]\n' "${jsn}"
-		else
+		elif [ -s "${report_jsn}" ]; then
 			jsn="$("${adb_catcmd}" "${report_jsn}" 2>>"${adb_errorlog}")"
 			[ -n "${jsn}" ] && printf '[%s]\n' "${jsn}"
 		fi
