@@ -581,9 +581,13 @@ f_dns() {
 				adb_dnsdir="${dns_info}"
 			else
 				dns_info="$(printf '%s' "${dns_section}" | "${adb_jsoncmd}" -l1 -e '@.values[".name"]')"
-				[ -n "${dns_info}" ] && adb_dnsdir="/tmp/dnsmasq.${dns_info}.d"
+				if [ -n "${dns_info}" ] && [ -r "/var/etc/dnsmasq.conf.${dns_info}" ]; then
+					adb_dnsdir="$("${adb_awkcmd}" -F '=' '/^conf-dir=/{sub(/,.*/, "", $2); print $2; exit}' "/var/etc/dnsmasq.conf.${dns_info}" 2>/dev/null)"
+				fi
+				[ -z "${adb_dnsdir}" ] && [ -n "${dns_info}" ] && adb_dnsdir="/tmp/dnsmasq.${dns_info}.d"
 			fi
 		fi
+		adb_dnsdir="${adb_dnsdir%/}"
 		adb_dnsheader=""
 		adb_dnsdeny="1"
 		adb_dnsallow="1"
@@ -1089,17 +1093,20 @@ f_extconf() {
 	f_uci "${config}"
 }
 
-# hot-reload PassWall / PassWall2 dedicated DNS instances on blocklist updates
+# hot-reload KWall / PassWall / PassWall2 dedicated DNS instances on blocklist updates
 #
 f_passwall_sync() {
 	local pw_dir pw_conf sf line1 pid cmd stime i
 
-	for pw_dir in /tmp/etc/passwall /tmp/etc/passwall2; do
+	for pw_dir in /tmp/etc/kwall /tmp/etc/passwall /tmp/etc/passwall2; do
 		[ -d "${pw_dir}/acl" ] || continue
 		if [ "${adb_dns}" = "dnsmasq" ] && [ -n "${adb_dnsdir}" ] && [ -d "${adb_dnsdir}" ]; then
 			for pw_conf in "${pw_dir}"/acl/*/dnsmasq.conf "${pw_dir}"/acl/*_dnsmasq.conf; do
 				[ -f "${pw_conf}" ] || continue
-				"${adb_grepcmd}" -qF ",*.overall" "${pw_conf}" 2>/dev/null || printf 'conf-dir=%s,*.overall\n' "${adb_dnsdir}" >>"${pw_conf}"
+				if ! "${adb_grepcmd}" -qFx "conf-dir=${adb_dnsdir},*.overall" "${pw_conf}" 2>/dev/null; then
+					"${adb_sedcmd}" -i '/,\*\.overall$/d' "${pw_conf}" 2>/dev/null
+					printf 'conf-dir=%s,*.overall\n' "${adb_dnsdir}" >>"${pw_conf}"
+				fi
 				sf=""; for i in "${pw_dir}"/script_func/*; do [ -f "${i}" ] && "${adb_grepcmd}" -qF "${pw_conf}" "${i}" 2>/dev/null && { sf="${i}"; break; }; done
 				line1=""; [ -n "${sf}" ] && read -r line1 <"${sf}" 2>/dev/null
 				pid=""; [ -s "${pw_conf%.conf}.pid" ] && read -r pid <"${pw_conf%.conf}.pid" 2>/dev/null
@@ -1117,7 +1124,8 @@ f_passwall_sync() {
 							if [ -n "${pid}" ]; then
 								sleep 0.05 2>/dev/null || true
 								stime="$("${adb_sedcmd}" 's/.*) //' "/proc/${pid}/stat" 2>/dev/null | "${adb_awkcmd}" '{print $20}')"
-								printf '%s\n%s\n%s\n' "${pid}" "${stime}" "${cmd}" >"${sf}"
+								printf '%s\n%s\n%s\n' "${pid}" "${stime}" "${cmd}" >"${sf}.tmp.$$" && "${adb_mvcmd}" -f "${sf}.tmp.$$" "${sf}"
+								"${adb_rmcmd}" -f "${pw_dir}/script_rstats/${sf##*/}.count" 2>/dev/null
 							fi
 						fi
 						;;
@@ -1129,6 +1137,7 @@ f_passwall_sync() {
 				elif [ -n "${pid}" ]; then
 					dnsmasq -C "${pw_conf}" -x "${pw_conf%.conf}.pid" >/dev/null 2>&1
 				fi
+				f_log "debug" "f_passwall_sync ::: synced dnsmasq instance '${pw_conf}'"
 			done
 		elif [ "${adb_dns}" = "smartdns" ]; then
 			for pw_conf in "${pw_dir}"/acl/*/smartdns.conf; do
@@ -1137,6 +1146,7 @@ f_passwall_sync() {
 				[ -s "${adb_finaldir}/${adb_dnsfile}" ] && printf 'conf-file "%s"\n' "${adb_finaldir}/${adb_dnsfile}" >>"${pw_conf}"
 				pid=""; [ -s "${pw_conf%.conf}.pid" ] && read -r pid <"${pw_conf%.conf}.pid" 2>/dev/null
 				[ -n "${pid}" ] && kill -HUP "${pid}" 2>/dev/null
+				f_log "debug" "f_passwall_sync ::: synced smartdns instance '${pw_conf}'"
 			done
 		fi
 	done
@@ -1152,11 +1162,11 @@ f_memcap() {
 
 	free_mem="$(f_mem)"
 	if [ "${adb_dns}" = "dnsmasq" ]; then
-		for pw_c in /tmp/etc/passwall/acl/*/dnsmasq.conf /tmp/etc/passwall2/acl/*_dnsmasq.conf; do
+		for pw_c in /tmp/etc/kwall/acl/*/dnsmasq.conf /tmp/etc/passwall/acl/*/dnsmasq.conf /tmp/etc/passwall2/acl/*_dnsmasq.conf; do
 			[ -f "${pw_c}" ] && dns_mult="$((dns_mult + 1))"
 		done
 	elif [ "${adb_dns}" = "smartdns" ]; then
-		for pw_c in /tmp/etc/passwall/acl/*/smartdns.conf; do
+		for pw_c in /tmp/etc/kwall/acl/*/smartdns.conf /tmp/etc/passwall/acl/*/smartdns.conf; do
 			[ -f "${pw_c}" ] && dns_mult="$((dns_mult + 1))"
 		done
 	fi
@@ -1502,7 +1512,7 @@ f_etag() {
 # add adblock-related nft rules
 #
 f_nftadd() {
-	local devices device port file="${adb_tmpdir}/adb_nft.add"
+	local devices="" filter_devs="" device port has_force_53="0" has_force_reject="0" has_filter_pre="0" file="${adb_tmpdir}/adb_nft.add"
 
 	local ip_v4="" ip_v6=""
 	if [ -s "${adb_iplist}" ]; then
@@ -1560,6 +1570,19 @@ f_nftadd() {
 	#
 	if [ "${adb_action}" = "stop" ] || [ "${adb_action}" = "suspend" ] || [ "${adb_action}" = "resume" ]; then
 		return
+	fi
+
+	if [ "${adb_nftforce}" = "1" ] && [ -n "${adb_nftdevforce}" ]; then
+		for port in ${adb_nftportforce}; do
+			if [ "${port}" = "53" ]; then
+				has_force_53="1"
+			else
+				has_force_reject="1"
+			fi
+		done
+	fi
+	if [ -n "${ip_v4}" ] || [ -n "${ip_v6}" ] || [ "${has_force_reject}" = "1" ]; then
+		has_filter_pre="1"
 	fi
 
 	# prepare nftables rules for adblock features
@@ -1635,51 +1658,76 @@ f_nftadd() {
 			f_log "debug" "adblock-related nft block rules prepared for external DNS ${adb_blockdnsv4:-"-"} / ${adb_blockdnsv6:-"-"}"
 		fi
 
-		# local dns enforcement
+		# local IP / CIDR blocklist sets & filter-prerouting chain (runs before transparent proxy redirect/tproxy)
+		#
+		[ -n "${ip_v4}" ] && printf '%s\n' "add set inet adblock ip_block_v4 { type ipv4_addr; flags interval; auto-merge; elements = { ${ip_v4} }; }"
+		[ -n "${ip_v6}" ] && printf '%s\n' "add set inet adblock ip_block_v6 { type ipv6_addr; flags interval; auto-merge; elements = { ${ip_v6} }; }"
+		if [ "${has_filter_pre}" = "1" ]; then
+			printf '%s\n' "add chain inet adblock ip-prerouting { type filter hook prerouting priority mangle - 5; policy accept; }"
+			[ -n "${ip_v4}" ] && printf '%s\n' "add rule inet adblock ip-prerouting iif != \"lo\" ip daddr @ip_block_v4 fib daddr type != local counter goto _reject"
+			[ -n "${ip_v6}" ] && printf '%s\n' "add rule inet adblock ip-prerouting iif != \"lo\" ip6 daddr @ip_block_v6 fib daddr type != local counter goto _reject"
+		fi
+
+		# local dns enforcement (port 53 NAT after KWall/PassWall dstnat; non-53 rejects in type-filter ip-prerouting)
 		#
 		if [ "${adb_nftforce}" = "1" ]; then
-
-			# device/vlan exceptions
-			#
-			for device in ${adb_nftdevallow} ${adb_nftdevblock}; do
-				case " ${devices} " in
-				*" ${device} "*) ;;
-
-				*)
-					[ -n "${devices}" ] && devices="${devices} ${device}" || devices="${device}"
-					printf '%s\n' "add rule inet adblock pre-routing iifname \"${device}\" return"
-					;;
-				esac
-			done
-
-			# mac exceptions
-			#
-			for device in ${adb_nftdevforce}; do
-				if [ "${adb_nftallow}" = "1" ] && [ -n "${adb_nftmacallow}" ]; then
-					printf '%s\n' "add rule inet adblock pre-routing iifname \"${device}\" ether saddr @mac_allow return"
-				fi
-				if [ "${adb_nftblock}" = "1" ] && [ -n "${adb_nftmacblock}" ]; then
-					printf '%s\n' "add rule inet adblock pre-routing iifname \"${device}\" ether saddr @mac_block return"
-				fi
-
-				# dns enforce rules
-				#
-				for port in ${adb_nftportforce}; do
-					if [ "${port}" = "53" ]; then
-						printf '%s\n' "add rule inet adblock pre-routing iifname \"${device}\" meta nfproto { ipv4, ipv6 } meta l4proto { udp, tcp } th dport ${port} counter redirect to :${port}"
-					else
-						printf '%s\n' "add rule inet adblock pre-routing iifname \"${device}\" meta nfproto { ipv4, ipv6 } meta l4proto { udp, tcp } th dport ${port} counter goto _reject"
-					fi
+			if [ "${has_force_53}" = "1" ]; then
+				printf '%s\n' "add chain inet adblock force-dns { type nat hook prerouting priority dstnat + 5; policy accept; }"
+				for device in ${adb_nftdevallow} ${adb_nftdevblock}; do
+					case " ${devices} " in
+					*" ${device} "*) ;;
+					*)
+						[ -n "${devices}" ] && devices="${devices} ${device}" || devices="${device}"
+						printf '%s\n' "add rule inet adblock force-dns iifname \"${device}\" return"
+						;;
+					esac
 				done
-			done
+				for device in ${adb_nftdevforce}; do
+					if [ "${adb_nftallow}" = "1" ] && [ -n "${adb_nftmacallow}" ]; then
+						printf '%s\n' "add rule inet adblock force-dns iifname \"${device}\" ether saddr @mac_allow return"
+					fi
+					if [ "${adb_nftremote}" = "1" ] && [ -n "${adb_nftmacremote}" ]; then
+						printf '%s\n' "add rule inet adblock force-dns iifname \"${device}\" ether saddr @mac_remote return"
+					fi
+					if [ "${adb_nftblock}" = "1" ] && [ -n "${adb_nftmacblock}" ]; then
+						printf '%s\n' "add rule inet adblock force-dns iifname \"${device}\" ether saddr @mac_block return"
+					fi
+					printf '%s\n' "add rule inet adblock force-dns iifname \"${device}\" meta nfproto { ipv4, ipv6 } meta l4proto { udp, tcp } th dport 53 counter redirect to :53"
+				done
+			fi
+
+			if [ "${has_force_reject}" = "1" ]; then
+				for device in ${adb_nftdevallow} ${adb_nftdevblock}; do
+					case " ${filter_devs} " in
+					*" ${device} "*) ;;
+					*)
+						[ -n "${filter_devs}" ] && filter_devs="${filter_devs} ${device}" || filter_devs="${device}"
+						printf '%s\n' "add rule inet adblock ip-prerouting iifname \"${device}\" return"
+						;;
+					esac
+				done
+				for device in ${adb_nftdevforce}; do
+					if [ "${adb_nftallow}" = "1" ] && [ -n "${adb_nftmacallow}" ]; then
+						printf '%s\n' "add rule inet adblock ip-prerouting iifname \"${device}\" ether saddr @mac_allow return"
+					fi
+					if [ "${adb_nftremote}" = "1" ] && [ -n "${adb_nftmacremote}" ]; then
+						printf '%s\n' "add rule inet adblock ip-prerouting iifname \"${device}\" ether saddr @mac_remote return"
+					fi
+					if [ "${adb_nftblock}" = "1" ] && [ -n "${adb_nftmacblock}" ]; then
+						printf '%s\n' "add rule inet adblock ip-prerouting iifname \"${device}\" ether saddr @mac_block return"
+					fi
+					for port in ${adb_nftportforce}; do
+						[ "${port}" = "53" ] && continue
+						printf '%s\n' "add rule inet adblock ip-prerouting iifname \"${device}\" meta nfproto { ipv4, ipv6 } meta l4proto { udp, tcp } th dport ${port} counter goto _reject"
+					done
+				done
+			fi
 			f_log "debug" "adblock-related nft local DNS enforcement rules prepared for devices: ${adb_nftdevforce// /, } and ports: ${adb_nftportforce// /, }"
 		fi
 
-		# local IP / CIDR blocklist rules (IPv4 & IPv6)
+		# local IP / CIDR blocklist rules for forward & router-local output
 		#
 		if [ -n "${ip_v4}" ] || [ -n "${ip_v6}" ]; then
-			[ -n "${ip_v4}" ] && printf '%s\n' "add set inet adblock ip_block_v4 { type ipv4_addr; flags interval; auto-merge; elements = { ${ip_v4} }; }"
-			[ -n "${ip_v6}" ] && printf '%s\n' "add set inet adblock ip_block_v6 { type ipv6_addr; flags interval; auto-merge; elements = { ${ip_v6} }; }"
 			printf '%s\n' "add chain inet adblock ip-forward { type filter hook forward priority filter - 5; policy accept; }"
 			printf '%s\n' "add chain inet adblock ip-output { type filter hook output priority filter - 5; policy accept; }"
 			[ -n "${ip_v4}" ] && printf '%s\n' "add rule inet adblock ip-forward ip daddr @ip_block_v4 counter goto _reject"
