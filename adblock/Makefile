@@ -21,7 +21,7 @@ define Package/adblock
 endef
 
 define Package/adblock/description
-Streamlined DNS & nftables ad/abuse blocking for OpenWrt with automatic rule format recognition, local allow/block/IP lists, DNS reporting and KWall/PassWall live sync.
+Streamlined DNS & nftables ad/abuse blocking for OpenWrt with automatic rule format recognition, local allow/block/IP lists, DNS reporting and KWall live sync.
 endef
 
 define Package/adblock/conffiles

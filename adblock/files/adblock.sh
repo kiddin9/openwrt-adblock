@@ -1093,81 +1093,66 @@ f_extconf() {
 	f_uci "${config}"
 }
 
-# hot-reload KWall / PassWall / PassWall2 dedicated DNS instances on blocklist updates
+# hot-reload KWall dedicated DNS instances on blocklist updates
 #
-f_passwall_sync() {
-	local pw_dir pw_conf sf line1 pid cmd stime i
+f_kwall_sync() {
+	local kw_dir="/tmp/etc/kwall" kw_conf sf line1 pid cmd stime i
 
-	for pw_dir in /tmp/etc/kwall /tmp/etc/passwall /tmp/etc/passwall2; do
-		[ -d "${pw_dir}/acl" ] || continue
-		if [ "${adb_dns}" = "dnsmasq" ] && [ -n "${adb_dnsdir}" ] && [ -d "${adb_dnsdir}" ]; then
-			for pw_conf in "${pw_dir}"/acl/*/dnsmasq.conf "${pw_dir}"/acl/*_dnsmasq.conf; do
-				[ -f "${pw_conf}" ] || continue
-				if ! "${adb_grepcmd}" -qFx "conf-dir=${adb_dnsdir},*.overall" "${pw_conf}" 2>/dev/null; then
-					"${adb_sedcmd}" -i '/,\*\.overall$/d' "${pw_conf}" 2>/dev/null
-					printf 'conf-dir=%s,*.overall\n' "${adb_dnsdir}" >>"${pw_conf}"
-				fi
-				sf=""; for i in "${pw_dir}"/script_func/*; do [ -f "${i}" ] && "${adb_grepcmd}" -qF "${pw_conf}" "${i}" 2>/dev/null && { sf="${i}"; break; }; done
-				line1=""; [ -n "${sf}" ] && read -r line1 <"${sf}" 2>/dev/null
-				pid=""; [ -s "${pw_conf%.conf}.pid" ] && read -r pid <"${pw_conf%.conf}.pid" 2>/dev/null
-				case "${line1}" in [0-9]*) [ -z "${pid}" ] && pid="${line1}" ;; esac
-				if [ -n "${pid}" ] && kill "${pid}" 2>/dev/null; then
-					for i in 1 2 3 4 5; do kill -0 "${pid}" 2>/dev/null && ! "${adb_grepcmd}" -q "^State:.*Z" "/proc/${pid}/status" 2>/dev/null || break; sleep 0.1 2>/dev/null || sleep 1; done
-					kill -0 "${pid}" 2>/dev/null && kill -9 "${pid}" 2>/dev/null
-				fi
-				if [ -n "${sf}" ]; then
-					case "${line1}" in
-					[0-9]*)
-						cmd="$("${adb_sedcmd}" '1,2d' "${sf}" 2>/dev/null)"
-						if [ -n "${cmd}" ]; then
-							pid="$(sh -c "${cmd} </dev/null >/dev/null 2>&1 & echo \$!" 9>&- 2>/dev/null)"
-							if [ -n "${pid}" ]; then
-								sleep 0.05 2>/dev/null || true
-								stime="$("${adb_sedcmd}" 's/.*) //' "/proc/${pid}/stat" 2>/dev/null | "${adb_awkcmd}" '{print $20}')"
-								printf '%s\n%s\n%s\n' "${pid}" "${stime}" "${cmd}" >"${sf}.tmp.$$" && "${adb_mvcmd}" -f "${sf}.tmp.$$" "${sf}"
-								"${adb_rmcmd}" -f "${pw_dir}/script_rstats/${sf##*/}.count" 2>/dev/null
-							fi
+	[ -d "${kw_dir}/acl" ] || return 0
+	if [ "${adb_dns}" = "dnsmasq" ] && [ -n "${adb_dnsdir}" ] && [ -d "${adb_dnsdir}" ]; then
+		for kw_conf in "${kw_dir}"/acl/*/dnsmasq.conf; do
+			[ -f "${kw_conf}" ] || continue
+			if ! "${adb_grepcmd}" -qFx "conf-dir=${adb_dnsdir},*.overall" "${kw_conf}" 2>/dev/null; then
+				"${adb_sedcmd}" -i '/,\*\.overall$/d' "${kw_conf}" 2>/dev/null
+				printf 'conf-dir=%s,*.overall\n' "${adb_dnsdir}" >>"${kw_conf}"
+			fi
+			sf=""; for i in "${kw_dir}"/script_func/*; do [ -f "${i}" ] && "${adb_grepcmd}" -qF "${kw_conf}" "${i}" 2>/dev/null && { sf="${i}"; break; }; done
+			line1=""; [ -n "${sf}" ] && read -r line1 <"${sf}" 2>/dev/null
+			pid=""; [ -s "${kw_conf%.conf}.pid" ] && read -r pid <"${kw_conf%.conf}.pid" 2>/dev/null
+			case "${line1}" in [0-9]*) [ -z "${pid}" ] && pid="${line1}" ;; esac
+			if [ -n "${pid}" ] && kill "${pid}" 2>/dev/null; then
+				for i in 1 2 3 4 5; do kill -0 "${pid}" 2>/dev/null && ! "${adb_grepcmd}" -q "^State:.*Z" "/proc/${pid}/status" 2>/dev/null || break; sleep 0.1 2>/dev/null || sleep 1; done
+				kill -0 "${pid}" 2>/dev/null && kill -9 "${pid}" 2>/dev/null
+			fi
+			if [ -n "${sf}" ]; then
+				case "${line1}" in
+				[0-9]*)
+					cmd="$("${adb_sedcmd}" '1,2d' "${sf}" 2>/dev/null)"
+					if [ -n "${cmd}" ]; then
+						pid="$(sh -c "${cmd} </dev/null >/dev/null 2>&1 & echo \$!" 9>&- 2>/dev/null)"
+						if [ -n "${pid}" ]; then
+							sleep 0.05 2>/dev/null || true
+							stime="$("${adb_sedcmd}" 's/.*) //' "/proc/${pid}/stat" 2>/dev/null | "${adb_awkcmd}" '{print $20}')"
+							printf '%s\n%s\n%s\n' "${pid}" "${stime}" "${cmd}" >"${sf}.tmp.$$" && "${adb_mvcmd}" -f "${sf}.tmp.$$" "${sf}"
+							"${adb_rmcmd}" -f "${kw_dir}/script_rstats/${sf##*/}.count" 2>/dev/null
 						fi
-						;;
-					*)
-						cmd="$("${adb_catcmd}" "${sf}" 2>/dev/null)"
-						[ -n "${cmd}" ] && sh -c "${cmd} </dev/null >/dev/null 2>&1 &" 9>&- 2>/dev/null
-						;;
-					esac
-				elif [ -n "${pid}" ]; then
-					dnsmasq -C "${pw_conf}" -x "${pw_conf%.conf}.pid" >/dev/null 2>&1
-				fi
-				f_log "debug" "f_passwall_sync ::: synced dnsmasq instance '${pw_conf}'"
-			done
-		elif [ "${adb_dns}" = "smartdns" ]; then
-			for pw_conf in "${pw_dir}"/acl/*/smartdns.conf; do
-				[ -f "${pw_conf}" ] || continue
-				"${adb_sedcmd}" -i "\|conf-file \"${adb_finaldir}/${adb_dnsfile}\"|d" "${pw_conf}" 2>/dev/null
-				[ -s "${adb_finaldir}/${adb_dnsfile}" ] && printf 'conf-file "%s"\n' "${adb_finaldir}/${adb_dnsfile}" >>"${pw_conf}"
-				pid=""; [ -s "${pw_conf%.conf}.pid" ] && read -r pid <"${pw_conf%.conf}.pid" 2>/dev/null
-				[ -n "${pid}" ] && kill -HUP "${pid}" 2>/dev/null
-				f_log "debug" "f_passwall_sync ::: synced smartdns instance '${pw_conf}'"
-			done
-		fi
-	done
+					fi
+					;;
+				*)
+					cmd="$("${adb_catcmd}" "${sf}" 2>/dev/null)"
+					[ -n "${cmd}" ] && sh -c "${cmd} </dev/null >/dev/null 2>&1 &" 9>&- 2>/dev/null
+					;;
+				esac
+			elif [ -n "${pid}" ]; then
+				dnsmasq -C "${kw_conf}" -x "${kw_conf%.conf}.pid" >/dev/null 2>&1
+			fi
+			f_log "debug" "f_kwall_sync ::: synced dnsmasq instance '${kw_conf}'"
+		done
+	fi
 }
 
 # enforce dynamic available-memory budget cap on merged domain list (prevents multi-instance DNS OOM)
 #
 f_memcap() {
 	local src="${1}" tmp_cap="${1}.cap" raw_blk="${adb_tmpdir}/tmp.raw.blocklist" rem_allow="${adb_tmpdir}/tmp.rem.allowlist"
-	local free_mem usable_mb dns_mult="1" bpd dom_per_mb max_dom total_dom kept_dom pw_c
+	local free_mem usable_mb dns_mult="1" bpd dom_per_mb max_dom total_dom kept_dom kw_c
 
 	[ ! -s "${src}" ] || [ "${adb_dns}" = "raw" ] || [ "${adb_minmem:-0}" -le "0" ] && return 0
 
 	free_mem="$(f_mem)"
 	if [ "${adb_dns}" = "dnsmasq" ]; then
-		for pw_c in /tmp/etc/kwall/acl/*/dnsmasq.conf /tmp/etc/passwall/acl/*/dnsmasq.conf /tmp/etc/passwall2/acl/*_dnsmasq.conf; do
-			[ -f "${pw_c}" ] && dns_mult="$((dns_mult + 1))"
-		done
-	elif [ "${adb_dns}" = "smartdns" ]; then
-		for pw_c in /tmp/etc/kwall/acl/*/smartdns.conf /tmp/etc/passwall/acl/*/smartdns.conf; do
-			[ -f "${pw_c}" ] && dns_mult="$((dns_mult + 1))"
+		for kw_c in /tmp/etc/kwall/acl/*/dnsmasq.conf; do
+			[ -f "${kw_c}" ] && dns_mult="$((dns_mult + 1))"
 		done
 	fi
 
@@ -1342,7 +1327,7 @@ f_dnsrollback() {
 	fi
 	if [ "${adb_dns}" != "raw" ] && [ -n "${adb_dns}" ]; then
 		[ -x "/etc/init.d/${adb_dns}" ] && "/etc/init.d/${adb_dns}" restart >/dev/null 2>&1 || true
-		f_passwall_sync
+		f_kwall_sync
 	fi
 	f_jsnup "error"
 }
@@ -1418,7 +1403,7 @@ f_dnsup() {
 	# check if dns backend is responsive, restore dns cache for unbound and get dns backend pid
 	#
 	if [ "${restart_rc}" = "0" ]; then
-		f_passwall_sync
+		f_kwall_sync
 		while [ "${cnt}" -le "${adb_dnstimeout}" ]; do
 			if "${adb_lookupcmd}" "${adb_lookupdomain}." >/dev/null 2>&1 ||
 				{ [ "${adb_lookupdomain}" != "localhost" ] && "${adb_lookupcmd}" "localhost." 127.0.0.1 >/dev/null 2>&1; }; then
@@ -1668,7 +1653,7 @@ f_nftadd() {
 			[ -n "${ip_v6}" ] && printf '%s\n' "add rule inet adblock ip-prerouting iif != \"lo\" ip6 daddr @ip_block_v6 fib daddr type != local counter goto _reject"
 		fi
 
-		# local dns enforcement (port 53 NAT after KWall/PassWall dstnat; non-53 rejects in type-filter ip-prerouting)
+		# local dns enforcement (port 53 NAT after KWall dstnat; non-53 rejects in type-filter ip-prerouting)
 		#
 		if [ "${adb_nftforce}" = "1" ]; then
 			if [ "${has_force_53}" = "1" ]; then
